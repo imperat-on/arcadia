@@ -12,8 +12,8 @@
 //! - `POST /auth/v1/logout`
 //! - `GET  /auth/v1/health`
 
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,22 @@ impl Session {
     fn fallback_user(&self) -> Value {
         self.user.clone()
     }
+
+    fn record_expiry(&mut self) {
+        if self.expires_at.is_none() {
+            self.expires_at = self
+                .expires_in
+                .filter(|seconds| *seconds > 0)
+                .map(|seconds| unix_now().saturating_add(seconds));
+        }
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 /// Resultado de `signUp` (`{ user, session }`).
@@ -139,7 +155,14 @@ struct AuthInner {
     session: RwLock<Option<Session>>,
     user_validated_at: Mutex<Option<Instant>>,
     refresh_lock: tokio::sync::Mutex<()>,
+    persistence: OnceLock<Arc<dyn SessionPersistence>>,
     events: broadcast::Sender<AuthStateChange>,
+}
+
+/// Persiste uma sessão confirmada, ou remove a sessão no logout.
+/// A chamada é síncrona e serializada com as transições de auth.
+pub trait SessionPersistence: std::fmt::Debug + Send + Sync {
+    fn store(&self, session: Option<&Session>);
 }
 
 impl AuthClient {
@@ -152,6 +175,7 @@ impl AuthClient {
                 session: RwLock::new(None),
                 user_validated_at: Mutex::new(None),
                 refresh_lock: tokio::sync::Mutex::new(()),
+                persistence: OnceLock::new(),
                 events,
             }),
         }
@@ -165,7 +189,15 @@ impl AuthClient {
 
     /// Sessão atual (equivalente a `getSession`; não faz rede).
     pub async fn get_session(&self) -> Option<Session> {
+        self.session_snapshot()
+    }
+
+    pub fn session_snapshot(&self) -> Option<Session> {
         self.read_session()
+    }
+
+    pub fn set_session_persistence(&self, persistence: Arc<dyn SessionPersistence>) {
+        let _ = self.inner.persistence.set(persistence);
     }
 
     pub async fn access_token(&self) -> Option<String> {
@@ -222,16 +254,17 @@ impl AuthClient {
         Err(ApiError::new(401, None, "sessao invalida", "").into())
     }
 
-    /// Valida a sessão restaurada em background (equivalente a
-    /// `_validarSessaoSalva`). Só limpa a sessão quando o backend confirma 401
-    /// e o refresh falha; falha de rede mantém a sessão intacta.
+    /// Valida a sessão restaurada em background. Só limpa a sessão se tanto
+    /// a validação quanto a renovação forem recusadas com 401.
     pub async fn validate_session(&self) -> Result<()> {
         let Some(session) = self.read_session() else {
             return Ok(());
         };
-        let token = session.access_token;
+        let token = session.access_token.clone();
 
-        let response = self.request(Method::GET, "/auth/v1/user", None).await;
+        let response = self
+            .request_with_token(Method::GET, "/auth/v1/user", None, Some(token.clone()))
+            .await;
         match response {
             Ok(response) if response.is_success() => {
                 if self.current_token().as_deref() == Some(token.as_str()) {
@@ -239,11 +272,14 @@ impl AuthClient {
                 }
                 Ok(())
             }
-            Ok(response) if response.status == 401 => match self.refresh_session().await {
+            Ok(response) if response.status == 401 => match self
+                .refresh_session_after(&token, session.user_id())
+                .await
+            {
                 Ok(_) => Ok(()),
                 Err(error) => {
-                    if self.current_token().as_deref() == Some(token.as_str()) {
-                        self.clear_session();
+                    if error.status() == Some(401) {
+                        self.replace_session_if_current(&session, None, AuthEvent::SignedOut);
                     }
                     Err(error)
                 }
@@ -274,14 +310,13 @@ impl AuthClient {
         if !response.is_success() {
             return Err(response.api_error().into());
         }
-        let parsed: SignUpResponse = response.json()?;
-
-        self.write_session(parsed.session.clone());
-        self.reset_user_cache();
-        if parsed.session.is_some() {
-            self.mark_user_validated();
+        let mut parsed: SignUpResponse = response.json()?;
+        if let Some(session) = &mut parsed.session {
+            session.record_expiry();
+            self.commit_session(Some(session.clone()), AuthEvent::SignedIn);
+        } else {
+            self.emit(AuthEvent::SignedIn, None);
         }
-        self.emit(AuthEvent::SignedIn, parsed.session.clone());
         Ok(parsed)
     }
 
@@ -301,11 +336,9 @@ impl AuthClient {
         if !response.is_success() {
             return Err(response.api_error().into());
         }
-        let session: Session = response.json()?;
-        self.write_session(Some(session.clone()));
-        self.reset_user_cache();
-        self.mark_user_validated();
-        self.emit(AuthEvent::SignedIn, Some(session.clone()));
+        let mut session: Session = response.json()?;
+        session.record_expiry();
+        self.commit_session(Some(session.clone()), AuthEvent::SignedIn);
         Ok(SignInResponse {
             user: session.user.clone(),
             session,
@@ -359,31 +392,48 @@ impl AuthClient {
         let Some(captured) = self.read_session() else {
             return Err(ApiError::new(401, None, "sessao sem refresh_token", "").into());
         };
+        self.refresh_session_after(&captured.access_token, captured.user_id())
+            .await
+    }
+
+    /// Renova antecipadamente quando o servidor informa a validade do token.
+    pub async fn refresh_session_if_due(&self) -> Result<()> {
+        let Some(session) = self.read_session().filter(|session| {
+            session.refresh_token().is_some()
+                && session.expires_at.is_some_and(|expiry| expiry <= unix_now() + 60)
+        }) else {
+            return Ok(());
+        };
+        self.refresh_session_after(&session.access_token, session.user_id())
+            .await?;
+        Ok(())
+    }
+
+    /// Compartilha um refresh entre requisições que usaram o mesmo token.
+    pub async fn refresh_session_after(
+        &self,
+        access_token: &str,
+        user_id: Option<&str>,
+    ) -> Result<Session> {
+        let _guard = self.inner.refresh_lock.lock().await;
+        let Some(captured) = self.read_session().filter(|session| session.user_id() == user_id)
+        else {
+            return Err(ApiError::new(409, None, "sessao_trocada", "").into());
+        };
+        if captured.access_token != access_token {
+            return Ok(captured);
+        }
         let Some(refresh_token) = captured.refresh_token().map(str::to_string) else {
             return Err(ApiError::new(401, None, "sessao sem refresh_token", "").into());
         };
         let old_user = captured.fallback_user();
-        let access_token = captured.access_token;
-
-        let _guard = self.inner.refresh_lock.lock().await;
-
-        // Outra tarefa pode ter renovado enquanto esperávamos o lock.
-        match self.read_session() {
-            Some(current) if current.refresh_token() != Some(refresh_token.as_str()) => {
-                return Ok(current);
-            }
-            None => {
-                return Err(ApiError::new(401, None, "sessao sem refresh_token", "").into());
-            }
-            Some(_) => {}
-        }
 
         let response = self
             .request_with_token(
                 Method::POST,
                 "/auth/v1/token?grant_type=refresh_token",
                 Some(json!({ "refresh_token": refresh_token })),
-                Some(access_token),
+                Some(access_token.to_string()),
             )
             .await?;
         if !response.is_success() {
@@ -400,22 +450,20 @@ impl AuthClient {
         if session.user.is_null() {
             session.user = old_user;
         }
+        if user_id.is_some() && session.user_id() != user_id {
+            return Err(ApiError::new(409, None, "sessao_trocada", "").into());
+        }
+        session.record_expiry();
 
         // Uma resposta antiga não pode substituir uma sessão que mudou durante
         // o refresh (logout/login rápido ou troca de conta).
-        let still_current = self
-            .read_session()
-            .and_then(|current| current.refresh_token)
-            .as_deref()
-            == Some(refresh_token.as_str());
-        if !still_current {
+        if !self.replace_session_if_current(
+            &captured,
+            Some(session.clone()),
+            AuthEvent::TokenRefreshed,
+        ) {
             return Err(ApiError::new(409, None, "sessao_trocada", "").into());
         }
-
-        self.write_session(Some(session.clone()));
-        self.reset_user_cache();
-        self.mark_user_validated();
-        self.emit(AuthEvent::TokenRefreshed, Some(session.clone()));
         Ok(session)
     }
 
@@ -429,13 +477,12 @@ impl AuthClient {
         }
 
         let token = session.access_token.clone();
-        let response = self.request(Method::GET, "/auth/v1/user", None).await?;
+        let response = self
+            .request_with_token(Method::GET, "/auth/v1/user", None, Some(token.clone()))
+            .await?;
         if response.status == 401 && session.refresh_token().is_some() {
-            match self.refresh_session().await {
-                Ok(refreshed) => return Ok(refreshed.user),
-                // O JS devolve o erro original do /user quando o refresh falha.
-                Err(_) => return Err(response.api_error().into()),
-            }
+            let refreshed = self.refresh_session_after(&token, session.user_id()).await?;
+            return Ok(refreshed.user);
         }
         if !response.is_success() {
             return Err(response.api_error().into());
@@ -458,11 +505,14 @@ impl AuthClient {
         Ok(user)
     }
 
-    /// `POST /auth/v1/logout`. Sempre limpa a sessão local, mesmo se a rede
-    /// falhar (o token expira sozinho), como o `finally` do JS.
+    /// `POST /auth/v1/logout`. Limpa a sessão local antes de enviar a revogação.
     pub async fn sign_out(&self) -> Result<()> {
-        let result = self.request(Method::POST, "/auth/v1/logout", None).await;
+        let _guard = self.inner.refresh_lock.lock().await;
+        let token = self.current_token();
         self.clear_session();
+        let result = self
+            .request_with_token(Method::POST, "/auth/v1/logout", None, token)
+            .await;
         match result {
             Ok(response) if response.is_success() => Ok(()),
             Ok(response) => Err(response.api_error().into()),
@@ -481,8 +531,52 @@ impl AuthClient {
 
     /// Limpa a sessão local e emite `SIGNED_OUT`.
     pub fn clear_session(&self) {
-        self.clear_session_silently();
-        self.emit(AuthEvent::SignedOut, None);
+        self.commit_session(None, AuthEvent::SignedOut);
+    }
+
+    fn commit_session(&self, session: Option<Session>, event: AuthEvent) {
+        let mut current = self
+            .inner
+            .session
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.commit_locked(&mut current, session, event);
+    }
+
+    fn replace_session_if_current(
+        &self,
+        expected: &Session,
+        session: Option<Session>,
+        event: AuthEvent,
+    ) -> bool {
+        let mut current = self
+            .inner
+            .session
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.as_ref() != Some(expected) {
+            return false;
+        }
+        self.commit_locked(&mut current, session, event);
+        true
+    }
+
+    fn commit_locked(
+        &self,
+        current: &mut Option<Session>,
+        session: Option<Session>,
+        event: AuthEvent,
+    ) {
+        *current = session.clone();
+        if session.is_some() {
+            self.mark_user_validated();
+        } else {
+            self.reset_user_cache();
+        }
+        if let Some(persistence) = self.inner.persistence.get() {
+            persistence.store(session.as_ref());
+        }
+        self.emit(event, session);
     }
 
     fn clear_session_silently(&self) {

@@ -1,6 +1,6 @@
 //! Serviço de catálogo do IPC: cliente com espelho/ETag e estatísticas de jogo.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -42,43 +42,47 @@ impl RemoteCatalogProvider for CatalogRemote {
 /// Auth do catálogo: Bearer da sessão + apikey; refresh real no 401.
 struct SessionAuth {
     api: Arc<ApiClient>,
-    token: Mutex<Option<String>>,
+    user_id: String,
 }
 
 #[async_trait::async_trait]
 impl AuthProvider for SessionAuth {
     fn headers(&self) -> Vec<(String, String)> {
         let mut headers = vec![("apikey".to_string(), "arcadia-dummy-key".to_string())];
-        if let Some(token) = self
-            .token
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        if let Some(session) = self
+            .api
+            .auth()
+            .session_snapshot()
+            .filter(|session| session.user_id() == Some(self.user_id.as_str()))
         {
-            headers.push(("authorization".to_string(), format!("Bearer {token}")));
+            headers.push((
+                "authorization".to_string(),
+                format!("Bearer {}", session.access_token),
+            ));
         }
         headers
     }
 
-    async fn refresh(&self) -> bool {
-        let Ok(session) = self.api.auth().refresh_session().await else {
+    async fn refresh_after(&self, authorization: Option<&str>) -> bool {
+        let Some(token) = authorization.and_then(|value| value.strip_prefix("Bearer ")) else {
             return false;
         };
-        *self
-            .token
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.access_token);
-        true
+        self.api
+            .auth()
+            .refresh_session_after(token, Some(&self.user_id))
+            .await
+            .is_ok()
     }
 }
 
 pub fn client(state: &AppState) -> Option<CatalogClient> {
     let api = state.api()?;
     let store = Arc::new(FsMirrorStore::new(&state.data_dir));
-    let auth: Arc<dyn AuthProvider> = match state.access_token() {
-        Some(token) => Arc::new(SessionAuth {
+    let session = api.auth().session_snapshot();
+    let auth: Arc<dyn AuthProvider> = match session.as_ref().and_then(arcadia_api::Session::user_id) {
+        Some(user_id) => Arc::new(SessionAuth {
             api: Arc::clone(api),
-            token: Mutex::new(Some(token)),
+            user_id: user_id.to_string(),
         }),
         None => Arc::new(NoAuth),
     };

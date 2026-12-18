@@ -645,12 +645,7 @@ impl CommunityService {
         };
         let url = format!("{base}{route}{suffix}");
 
-        let mut request = HttpRequest::new(method, url)
-            .header("accept", "application/json")
-            .header("apikey", &self.client.config().anon_key);
-        if let Some(token) = self.client.auth().access_token().await {
-            request = request.header("authorization", format!("Bearer {token}"));
-        }
+        let mut request = HttpRequest::new(method, url).header("accept", "application/json");
         if let Some(body) = body {
             let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
             request = request
@@ -658,11 +653,15 @@ impl CommunityService {
                 .body(bytes);
         }
 
-        let response = match self.client.http().send(&request).await {
+        let response = match self
+            .client
+            .send_authenticated_preserving_unauthorized(request)
+            .await
+        {
             Ok(response) => response,
             Err(error) => {
                 return Reply::Offline {
-                    detail: error.message,
+                    detail: error.to_string(),
                 }
             }
         };

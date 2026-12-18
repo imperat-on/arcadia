@@ -102,3 +102,6 @@ steam_account.json
 
 # build probe (release manual)
 /target-probe
+
+# ferramenta de agente (Serena) — estado local
+/.serena/

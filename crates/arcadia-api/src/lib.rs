@@ -21,8 +21,8 @@ pub mod rest;
 pub mod storage;
 
 pub use auth::{
-    AuthClient, AuthEvent, AuthStateChange, Session, SetSessionOptions, SignInResponse,
-    SignUpResponse, USER_CACHE_TTL,
+    AuthClient, AuthEvent, AuthStateChange, Session, SessionPersistence, SetSessionOptions,
+    SignInResponse, SignUpResponse, USER_CACHE_TTL,
 };
 pub use config::{normalize_url, ApiConfig, DEFAULT_ANON_KEY, DEFAULT_API_URL, FALLBACK_API_URL};
 pub use error::{ApiError, DecodeError, Error, Result, TransportError, TransportKind};
@@ -119,7 +119,7 @@ impl ApiClient {
         let request = HttpRequest::new(Method::POST, url)
             .header("content-type", "application/json")
             .body(body);
-        let response = self.send_authenticated_for_user(request, user_id).await?;
+        let response = self.send_authenticated_for_user(request, user_id, false).await?;
 
         if !response.is_success() {
             return Err(response.api_error().into());
@@ -147,13 +147,22 @@ impl ApiClient {
     /// Executa uma requisição já montada, adicionando `apikey` e o bearer atual.
     /// Em 401 renova uma vez e repete a requisição original.
     pub(crate) async fn send_authenticated(&self, request: HttpRequest) -> Result<RawResponse> {
-        self.send_authenticated_for_user(request, None).await
+        self.send_authenticated_for_user(request, None, false).await
+    }
+
+    /// Preserva a resposta 401 da rota quando o endpoint de refresh recusa.
+    pub async fn send_authenticated_preserving_unauthorized(
+        &self,
+        request: HttpRequest,
+    ) -> Result<RawResponse> {
+        self.send_authenticated_for_user(request, None, true).await
     }
 
     async fn send_authenticated_for_user(
         &self,
         mut request: HttpRequest,
         user_id: Option<&str>,
+        preserve_unauthorized: bool,
     ) -> Result<RawResponse> {
         let session = self.auth.get_session().await;
         verify_rpc_user(user_id, session.as_ref())?;
@@ -161,37 +170,25 @@ impl ApiClient {
             .as_ref()
             .map(|session| session.access_token.as_str());
         self.apply_auth_headers(&mut request, token_at_request);
-        let mut response = self.http.send(&request).await?;
-
-        if response.status == 401 {
-            let current = self.auth.get_session().await;
-            verify_rpc_user(user_id, current.as_ref())?;
-            if let Some(current) = current {
-                if current.refresh_token().is_some() {
-                    if token_at_request != Some(current.access_token.as_str()) {
-                        // Outra tarefa já renovou: repete direto com o token novo.
-                        self.apply_auth_headers(&mut request, Some(&current.access_token));
-                        response = self.http.send(&request).await?;
-                    } else {
-                        match self.auth.refresh_session().await {
-                            Ok(refreshed) => {
-                                verify_rpc_user(user_id, Some(&refreshed))?;
-                                self.apply_auth_headers(
-                                    &mut request,
-                                    Some(&refreshed.access_token),
-                                );
-                                response = self.http.send(&request).await?;
-                            }
-                            // Falha de renovação: devolve o erro de auth e não
-                            // mexe na sessão (nada é limpo silenciosamente).
-                            Err(error) => return Err(error),
-                        }
-                    }
-                }
-            }
+        let response = self.http.send(&request).await?;
+        let Some(session) = session.filter(|session| session.refresh_token().is_some()) else {
+            return Ok(response);
+        };
+        if response.status != 401 {
+            return Ok(response);
         }
 
-        Ok(response)
+        let refreshed = match self
+            .auth
+            .refresh_session_after(&session.access_token, session.user_id())
+            .await
+        {
+            Ok(refreshed) => refreshed,
+            Err(Error::Api(_)) if preserve_unauthorized => return Ok(response),
+            Err(error) => return Err(error),
+        };
+        self.apply_auth_headers(&mut request, Some(&refreshed.access_token));
+        Ok(self.http.send(&request).await?)
     }
 
     pub(crate) async fn request_authenticated(

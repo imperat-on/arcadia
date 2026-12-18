@@ -40,3 +40,4 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "macros", "rt"] }
+wiremock = "0.6"

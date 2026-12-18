@@ -35,7 +35,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::OnceCell;
 
 use arcadia_api::auth::Session;
-use arcadia_api::{ApiClient, Error as ApiFailure};
+use arcadia_api::{ApiClient, Error as ApiFailure, SessionPersistence};
 use arcadia_store::accounts::{account_file, AccountScope};
 use arcadia_store::config::{read_config, write_config_patch};
 use arcadia_store::library::read_games;
@@ -211,7 +211,7 @@ pub struct AppState {
     /// Rich Presence do Discord (silencioso quando desligado).
     pub discord: crate::discord_rpc::DiscordRpc,
     /// Canais realtime (friends/library/achievements).
-    pub realtime: crate::realtime::Realtime,
+    pub realtime: Arc<crate::realtime::Realtime>,
     /// Cache local das capas Retro (baixa uma vez, reduz, guarda em disco).
     pub covers: crate::cover_cache::CoverCache,
     /// Requisitos e tamanho por jogo. Sem ele cada clique na página de um jogo
@@ -336,7 +336,7 @@ impl AppState {
             downloads,
             updater,
             discord,
-            realtime: crate::realtime::Realtime::new(),
+            realtime: Arc::new(crate::realtime::Realtime::new()),
             covers: crate::cover_cache::CoverCache::new(&dir_covers),
             sysinfo: crate::sysinfo_cache::SysinfoCache::new(),
             gamepad: Mutex::new(None),
@@ -669,7 +669,7 @@ impl AppState {
         // Troca de conta invalida engines/serviços: escopo é imutável por sessão.
         *lock(&self.friends) = None;
         *lock(&self.community) = None;
-        // O cliente da loja carrega o Bearer do dono da sessão.
+        // Os clientes de catálogo ficam vinculados à conta que os criou.
         *lock(&self.store) = None;
         *lock(&self.retro_server) = None;
         let mut sync = lock(&self.sync);
@@ -747,13 +747,18 @@ impl AppState {
         self.boot_restored
             .get_or_init(|| async move {
                 let session = lock(&self.boot_session).take();
-                if let Some(session) = session {
+                if let Some(session) = &session {
                     api.auth()
                         .set_session_optimistic(session.clone(), false)
                         .await;
+                }
+                api.auth()
+                    .set_session_persistence(Arc::new(SavedSession(self.data_dir.clone())));
+                self.keep_session_alive(&api);
+                if let Some(session) = &session {
                     // Sem isto o boot restaurava a identidade mas não puxava a
                     // biblioteca/achievements/playtime do servidor.
-                    trigger_reconcile(self, &session);
+                    trigger_reconcile(self, session);
                 }
             })
             .await;
@@ -767,28 +772,59 @@ impl AppState {
         }
     }
 
+    fn keep_session_alive(&self, api: &ApiClient) {
+        let auth = api.auth().clone();
+        let mut events = auth.on_auth_state_change();
+        let base_url = api.config().url.clone();
+        let realtime = Arc::downgrade(&self.realtime);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut joined_token = None;
+            loop {
+                let Some(channels) = realtime.upgrade() else {
+                    return;
+                };
+                let session = auth.session_snapshot();
+                let token = session.as_ref().map(|session| session.access_token.as_str());
+                if joined_token.as_deref() != token {
+                    channels.parar_tudo();
+                    if let Some(session) = session {
+                        if let Some(user_id) = session.user_id() {
+                            channels.assinar_sessao(&base_url, user_id, &session.access_token);
+                        }
+                        joined_token = Some(session.access_token);
+                    } else {
+                        joined_token = None;
+                    }
+                }
+                drop(channels);
+
+                tokio::select! {
+                    _ = interval.tick() => {
+                        let _ = auth.refresh_session_if_due().await;
+                    }
+                    event = events.recv() => {
+                        if matches!(event, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     fn current_session(&self) -> Option<Session> {
+        if self.boot_restored.initialized() {
+            return self
+                .api
+                .as_ref()
+                .and_then(|api| api.auth().session_snapshot());
+        }
         lock(&self.session).clone()
     }
 
-    fn install_session(&self, session: &Session) {
-        let value = match serde_json::to_value(session) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("[session] serialização falhou: {error}");
-                self.install_session_memory(session);
-                return;
-            }
-        };
-        if let Err(error) = arcadia_store::session::save_session(&self.data_dir, &value) {
-            // Keyring indisponível não pode deslogar ninguém (mesma política do JS).
-            eprintln!("[session] não foi possível persistir: {error}");
-        }
-        self.install_session_memory(session);
-    }
-
     fn forget_session(&self) {
-        let _ = arcadia_store::session::clear_session(&self.data_dir);
         *lock(&self.friends) = None;
         *lock(&self.community) = None;
         *lock(&self.store) = None;
@@ -797,6 +833,26 @@ impl AppState {
         *lock(&self.session) = None;
         *lock(&self.account) = None;
         *sync = None;
+    }
+}
+
+#[derive(Debug)]
+struct SavedSession(PathBuf);
+
+impl SessionPersistence for SavedSession {
+    fn store(&self, session: Option<&Session>) {
+        let result = match session {
+            Some(session) => serde_json::to_value(session)
+                .map_err(|error| error.to_string())
+                .and_then(|value| {
+                    arcadia_store::session::save_session(&self.0, &value)
+                        .map_err(|error| error.to_string())
+                }),
+            None => arcadia_store::session::clear_session(&self.0).map_err(|error| error.to_string()),
+        };
+        if let Err(error) = result {
+            eprintln!("[session] não foi possível persistir: {error}");
+        }
     }
 }
 
@@ -2142,12 +2198,12 @@ async fn dispatch_async_inner(
     channel: &str,
     args: Vec<Value>,
 ) -> Result<Value, IpcError> {
-    if channel == "store:addToSteam" {
-        return add_to_steam_async(state, channel, &args).await;
-    }
     // Garante a sessão restaurada antes de qualquer leitura escopada por conta
     // (o boot do renderer pede account:status e library:get em paralelo).
     state.ensure_boot_session().await;
+    if channel == "store:addToSteam" {
+        return add_to_steam_async(state, channel, &args).await;
+    }
 
     match channel {
         "store:addToLibrary" | "store:removeFromLibrary" => {
@@ -3397,34 +3453,12 @@ async fn account_sign_in(
     })?;
     match api.sign_in_with_username(&username, password).await {
         Ok(response) => {
-            state.install_session(&response.session);
+            state.install_session_memory(&response.session);
             trigger_reconcile(state, &response.session);
-            // Realtime só depois da sessão instalada: o token precisa existir.
-            assinar_realtime(state, &response.session);
             Ok(json!({ "ok": true }))
         }
         Err(error) => Ok(json!({ "ok": false, "error": api_failure_message(&error) })),
     }
-}
-
-/// Assina os três canais realtime da sessão, em background.
-///
-/// Falha aqui nunca afeta o login: o renderer só perde frescor imediato e cai
-/// no refresh normal.
-fn assinar_realtime(state: &AppState, session: &Session) {
-    let Some(user_id) = session.user_id().map(str::to_string) else {
-        return;
-    };
-    let token = session.access_token.clone();
-    let base = state.api().map(|api| api.config().url.clone());
-    let Some(base) = base else {
-        return;
-    };
-    // Os canais vivem em tasks do tokio; o `Realtime` guarda os handles para
-    // poder derrubar tudo no logout.
-    state
-        .realtime
-        .assinar_sessao(&base, &user_id, &token);
 }
 
 /// Pull/reconcile em background após login, como o `setImmediate` do Electron.
@@ -3539,7 +3573,7 @@ async fn account_sign_up(
             let Some(session) = response.session else {
                 return Ok(json!({ "ok": false, "error": "confirmacao_necessaria" }));
             };
-            state.install_session(&session);
+            state.install_session_memory(&session);
             trigger_reconcile(state, &session);
             let username_real = profile_username(api, &session)
                 .await
@@ -3556,7 +3590,10 @@ async fn account_sign_out(
 ) -> Result<Value, IpcError> {
     let network_error = match state.api() {
         Some(api) => api.auth().sign_out().await.err(),
-        None => None,
+        None => {
+            SavedSession(state.data_dir.clone()).store(None);
+            None
+        }
     };
     // Derruba os canais antes de esquecer a sessão: sem isso, o socket tentaria
     // reconectar com um token que não existe mais.
@@ -3996,6 +4033,79 @@ mod tests {
 
     fn state() -> AppState {
         AppState::new(std::env::temp_dir())
+    }
+
+    #[tokio::test]
+    async fn profile_refresh_survives_restart_and_logout_removes_the_saved_session() {
+        use wiremock::matchers::{body_json, header, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let root = std::env::temp_dir().join(format!(
+            "arcadia-session-{}-{}",
+            std::process::id(),
+            server.address().port()
+        ));
+        let new_state = || {
+            let config = arcadia_api::ApiConfig::resolve(Some(&server.uri()), None, None, None);
+            AppState::with_api(root.clone(), Arc::new(ApiClient::new(config).unwrap()))
+        };
+        arcadia_store::session::save_session(&root, &json!({
+            "access_token": "old.access",
+            "refresh_token": "old.refresh",
+            "user": { "id": "user-1" }
+        })).unwrap();
+
+        Mock::given(method("GET"))
+            .and(path("/rest/v1/profiles"))
+            .and(header("authorization", "Bearer old.access"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({"error": "JWT expired"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/v1/token"))
+            .and(query_param("grant_type", "refresh_token"))
+            .and(body_json(json!({"refresh_token": "old.refresh"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "new.access",
+                "refresh_token": "new.refresh",
+                "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/v1/profiles"))
+            .and(header("authorization", "Bearer new.access"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"username": "ana"}])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/v1/logout"))
+            .and(header("authorization", "Bearer new.access"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let state = new_state();
+        let profile = dispatch_async(&state, &MockShell, "account:profile", vec![]).await.unwrap();
+        assert_eq!(profile["profile"]["username"], "ana");
+        let saved = arcadia_store::session::load_session(&root).unwrap().unwrap();
+        assert_eq!(saved["refresh_token"], "new.refresh");
+        assert!(saved["expires_at"].is_i64());
+        drop(state);
+
+        let state = new_state();
+        let profile = dispatch_async(&state, &MockShell, "account:profile", vec![]).await.unwrap();
+        assert_eq!(profile["profile"]["username"], "ana");
+        let logout = dispatch_async(&state, &MockShell, "account:signOut", vec![]).await.unwrap();
+        assert_eq!(logout["ok"], true);
+        let status = dispatch_async(&state, &MockShell, "account:status", vec![]).await.unwrap();
+        assert!(status["session"].is_null());
+        assert!(arcadia_store::session::load_session(&root).unwrap().is_none());
     }
 
     #[tokio::test]

@@ -306,6 +306,10 @@ pub trait AuthProvider: Send + Sync {
     async fn refresh(&self) -> bool {
         false
     }
+
+    async fn refresh_after(&self, _authorization: Option<&str>) -> bool {
+        self.refresh().await
+    }
 }
 
 /// Sem autenticação (catálogo público/testes).
@@ -562,14 +566,14 @@ impl CatalogClient {
         match self.fetch_once(pathname, opts).await {
             Attempt::Done(response) => response,
             Attempt::RetryPlain => self.fallback_or(pathname, opts, "HTTP 304 sem espelho"),
-            Attempt::Renew => {
+            Attempt::Renew(authorization) => {
                 // Como o JS: renova e tenta UMA vez, independentemente de a
                 // renovação ter tido sucesso; se continuar 401, cai no espelho.
-                let _ = self.auth.refresh().await;
+                let _ = self.auth.refresh_after(authorization.as_deref()).await;
                 match self.fetch_once(pathname, opts).await {
                     Attempt::Done(response) => response,
                     Attempt::RetryPlain => self.fallback_or(pathname, opts, "HTTP 304 sem espelho"),
-                    Attempt::Renew => self.fallback_or(pathname, opts, "HTTP 401"),
+                    Attempt::Renew(_) => self.fallback_or(pathname, opts, "HTTP 401"),
                 }
             }
         }
@@ -595,6 +599,10 @@ impl CatalogClient {
         let url = format!("{base}{pathname}");
 
         let mut headers = self.auth.headers();
+        let authorization = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.clone());
         headers.push(("accept".into(), "application/json".into()));
         // `identity` de propósito: o cliente HTTP antigo não negociava gzip e
         // devolvia bytes comprimidos como JSON inválido.
@@ -634,7 +642,7 @@ impl CatalogClient {
 
         if !response.is_success() {
             if response.status == 401 {
-                return Attempt::Renew;
+                return Attempt::Renew(authorization);
             }
             return Attempt::Done(self.fallback_or(
                 pathname,
@@ -684,7 +692,7 @@ impl CatalogClient {
 #[derive(Debug, Clone, PartialEq)]
 enum Attempt {
     Done(CatalogResponse),
-    Renew,
+    Renew(Option<String>),
     /// `304` sem espelho: repetir sem `If-None-Match`.
     RetryPlain,
 }

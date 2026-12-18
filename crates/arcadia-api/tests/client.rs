@@ -226,6 +226,37 @@ async fn refresh_sends_refresh_grant_and_merges_missing_fields() {
 }
 
 #[tokio::test]
+async fn concurrent_requests_share_refresh_when_only_the_access_token_changes() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/auth/v1/token"))
+        .and(query_param("grant_type", "refresh_token"))
+        .respond_with(
+            json_response(200, json!({ "access_token": "new.access", "expires_in": 3600 }))
+                .set_delay(Duration::from_millis(50)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server);
+    let mut expired = session("old.access", "same.refresh");
+    expired.expires_at = Some(1);
+    install_session(&client, expired).await;
+    let auth = client.auth();
+    let (background, request) = tokio::join!(
+        auth.refresh_session_if_due(),
+        auth.refresh_session_after("old.access", Some("user-1"))
+    );
+
+    background.unwrap();
+    assert_eq!(request.unwrap().access_token, "new.access");
+    let current = auth.session_snapshot().unwrap();
+    assert_eq!(current.refresh_token(), Some("same.refresh"));
+    assert!(current.expires_at.unwrap() > 1);
+}
+
+#[tokio::test]
 async fn refresh_failure_keeps_the_current_session() {
     let server = MockServer::start().await;
 
