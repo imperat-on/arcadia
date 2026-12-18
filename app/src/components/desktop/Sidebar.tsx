@@ -91,7 +91,7 @@ export function Sidebar({
   profile,
   onProfile,
   onLogout,
-  onRefresh,
+
   games,
   librarySidebar,
   onToggleLibrarySidebar,
@@ -110,7 +110,7 @@ export function Sidebar({
   onProfile: () => void
   /** Chamado após logout (o launcher reabre a tela de login). */
   onLogout?: () => void
-  onRefresh: () => void
+
   games: Game[]
   librarySidebar: boolean
   onToggleLibrarySidebar: () => void
@@ -189,13 +189,6 @@ export function Sidebar({
               onClick={() => {
                 setProfileMenu(false)
                 onProfile()
-              }}
-            />
-            <ProfileMenuItem
-              label={t("profile.atualizar_biblioteca")}
-              onClick={() => {
-                setProfileMenu(false)
-                onRefresh()
               }}
             />
             <ProfileMenuItem
@@ -338,25 +331,8 @@ export function Sidebar({
                 <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
             </button>
-            <button
-              onClick={onRefresh}
-              title={t("sidebar.atualizar")}
-              className="rounded p-1 text-white/45 transition-colors hover:bg-white/[0.06] hover:text-white"
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M23 4v6h-6" />
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-              </svg>
-            </button>
+            {/* O botão de atualizar saiu daqui: a lista escuta `library:changed`
+                e se recarrega sozinha sempre que a biblioteca muda. */}
           </div>
 
           {librarySidebar && (

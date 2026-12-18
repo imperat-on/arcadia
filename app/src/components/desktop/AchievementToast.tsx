@@ -72,13 +72,27 @@ function ToastItem({
 
   return (
     <div
-      className="arcadia-achievement-toast pointer-events-auto relative flex items-center gap-3 rounded-xl border border-white/10 bg-[color:var(--surface-3)]/95 px-3 py-2.5 shadow-2xl shadow-black/60 backdrop-blur-md"
+      className="arcadia-achievement-toast pointer-events-auto relative flex items-center gap-3 overflow-hidden rounded-xl border border-white/10 bg-[color:var(--surface-3)]/95 px-3 py-2.5 shadow-2xl shadow-black/60 backdrop-blur-md"
       data-trophy-motion={item.reducedMotion ? undefined : saindo ? "out" : item.platinum ? "platinum" : "in"}
       style={{
-        minWidth: "280px",
-        maxWidth: "360px",
+        minWidth: "300px",
+        maxWidth: "380px",
       }}
     >
+      {/* Faixa de acento à esquerda — mesmo desenho do toast nativo
+          (notify.html). Sem ela os dois overlays pareciam de produtos
+          diferentes. */}
+      <span
+        aria-hidden
+        className="absolute inset-y-0 left-0 w-[3px]"
+        style={{
+          background: item.platinum
+            ? "var(--state-gold)"
+            : item.rare
+              ? "var(--state-info-soft)"
+              : "var(--state-warn)",
+        }}
+      />
       <button
         onClick={onFechar}
         className="absolute right-2 top-2 text-white/40 transition-colors hover:text-white"
@@ -99,18 +113,51 @@ function ToastItem({
         </svg>
       </button>
       {item.icon ? (
-        <img src={item.icon} alt="" className="h-12 w-12 shrink-0 rounded-md object-cover" />
+        <img
+          src={item.icon}
+          alt=""
+          className="h-12 w-12 shrink-0 rounded-lg object-cover"
+          style={{
+            boxShadow: item.platinum
+              ? "0 0 0 1.5px rgba(255,209,102,0.55)"
+              : item.rare
+                ? "0 0 0 1.5px rgba(127,208,255,0.5)"
+                : undefined,
+          }}
+        />
       ) : (
-        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-white/10 text-2xl">
+        <div
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg text-2xl"
+          style={{
+            background: "var(--surface-3)",
+            color: item.platinum ? "var(--state-gold)" : "var(--text-2)",
+          }}
+        >
           🏆
         </div>
       )}
-      <div className="flex min-w-0 flex-col">
-        <div className={`text-[10px] font-semibold uppercase tracking-[0.18em] ${item.rare ? "text-[var(--state-info-soft)]" : "text-[var(--state-warn)]"}`}>
+      <div className="flex min-w-0 flex-col gap-[1px] pr-1">
+        <div
+          className="truncate text-[10px] font-bold uppercase leading-normal tracking-[0.12em]"
+          style={{
+            color: item.platinum
+              ? "var(--state-gold)"
+              : item.rare
+                ? "var(--state-info-soft)"
+                : "var(--state-warn)",
+          }}
+        >
           {heading}
         </div>
-        <div className="truncate text-[13px] font-semibold text-white">{item.title}</div>
-        <div className="truncate text-[12px] text-white/65">{item.gameTitle || item.desc}</div>
+        <div className="truncate text-[13px] font-semibold leading-snug text-white">{item.title}</div>
+        <div className="truncate text-[12px] leading-snug text-white/65">
+          {item.gameTitle || item.desc}
+          {/* Raridade em número: o toast nativo já mostra; o do launcher não
+              mostrava nada. Mesma formatação (vírgula decimal). */}
+          {typeof item.percent === "number" && item.percent > 0
+            ? ` · ${String(item.percent).replace(".", ",")}%`
+            : ""}
+        </div>
       </div>
     </div>
   )

@@ -32,7 +32,7 @@ test("candidatos do Windows incluem o registro e os outros discos", () => {
   )
 })
 
-test("no Linux os candidatos são os de sempre", () => {
+test("no Linux os candidatos são os de sempre", { skip: process.platform !== "linux" && "caminhos específicos do Linux" }, () => {
   const c = sp.candidatosSteam()
   assert.ok(Array.isArray(c) && c.length > 0)
   const home = os.homedir()
@@ -52,7 +52,7 @@ test("findSteamDir acha a Steam desta máquina", () => {
   // sempre e escondia regressão de verdade. Aqui a raiz é falsa e vem do STEAM_DIR.
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "arcadia-path-"))
   const steamDir = path.join(temp, "Steam")
-  fs.mkdirSync(path.join(steamDir, "appcache", "stats"), { recursive: true })
+  fs.mkdirSync(path.join(steamDir, "steamapps"), { recursive: true })
   const antes = process.env.STEAM_DIR
   process.env.STEAM_DIR = steamDir
   try {

@@ -83,7 +83,7 @@ function readProgressMap(file) {
 }
 
 // Inicia o vigia de bins da Steam. onUnlock(payload) recebe
-// {appid,title,desc,icon,percent,unlock,key}. key = "block|bit" — permite ao
+// {appid,source,title,desc,icon,percent,unlock,key}. key = "block|bit" — permite ao
 // caller marcar o item no achievements.json.
 function startSteamBinWatcher(onUnlock) {
   let itemIndex = loadItemIndex()
@@ -123,6 +123,7 @@ function startSteamBinWatcher(onUnlock) {
       if (it && curMap[k] > 0) {
         onUnlock({
           appid,
+          source: "steam",
           key: k,
           title: it.title,
           desc: it.desc,

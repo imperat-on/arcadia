@@ -806,8 +806,8 @@ function iniciarVigia(onUnlock, onRevoke = null) {
                     try {
                       podeRevogar = !!require("../supabase/sync").getState().lastPullAt
                     } catch {}
-                    if (!podeRevogar) continue
-                    for (const it of items) {
+                    if (!podeRevogar) cacheMtime.delete(cacheKey(reg.file))
+                    for (const it of podeRevogar ? items : []) {
                       if (!it || !it.achieved) continue
                       // Só revoga desbloqueios que esta máquina originou
                       if (it.localUnlock !== true) continue

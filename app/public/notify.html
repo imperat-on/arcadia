@@ -4,11 +4,24 @@
 <meta charset="UTF-8" />
 
 <style>
+  /* Tokens copiados de src/index.css para o toast falar a MESMA língua do
+     launcher. Antes o nativo tinha cores e medidas próprias e os dois toasts
+     (nativo e in-app) pareciam de produtos diferentes. */
+  :root {
+    --surface-3: #1c1c22;
+    --state-warn: #f5a623;
+    --state-info-soft: #7fd0ff;
+    --state-gold: #ffd166;
+    --glass-border: rgba(255, 255, 255, 0.1);
+    --text-strong: #ffffff;
+    --text-2: rgba(255, 255, 255, 0.65);
+  }
+
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { background: transparent; overflow: hidden; }
   body {
-    width: 360px;
-    height: 96px;
+    width: 380px;
+    height: 104px;
     font-family: "Inter", "Segoe UI", system-ui, sans-serif;
   }
 
@@ -18,31 +31,67 @@
     gap: 12px;
     width: 100%;
     height: 100%;
-    padding: 12px 16px;
-    background: rgba(28, 28, 34, 0.97);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 12px 14px;
+    background: rgba(20, 20, 25, 0.97);
+    border: 1px solid var(--glass-border);
     border-radius: 12px;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.62);
+    position: relative;
+    overflow: hidden;
   }
-  .toast.saindo { animation: fade-out 300ms ease-in forwards; }
-  .toast.rare .heading { color: #b3d6ff; }
-  .toast.platinum .heading { color: #dce8fb; }
+
+  /* Faixa de acento à esquerda: mesma linguagem do resto da UI (barra fina
+     colorida), em vez da borda genérica anterior. */
+  .toast::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+    background: var(--state-warn);
+  }
+  .toast.rare::before { background: var(--state-info-soft); }
+  .toast.platinum::before { background: var(--state-gold); }
+
+  .toast.saindo { animation: fade-out 280ms ease-in forwards; }
   .toast.still *, .toast.still { animation: none !important; transition: none !important; }
   @media (prefers-reduced-motion: reduce) { .toast, .toast * { animation: none !important; transition: none !important; } }
   @keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+  /* Entrada: o toast aparecia seco (só visibility), sem transição nenhuma.
+     Desliza da direita, como o nativo do sistema. */
+  .toast.entrando { animation: slide-in 260ms cubic-bezier(0.22, 1, 0.36, 1); }
+  @keyframes slide-in {
+    from { opacity: 0; transform: translateX(24px) scale(0.98); }
+    to   { opacity: 1; transform: translateX(0) scale(1); }
+  }
+
+  /* Chamariz de raridade: uma faixa fina e um brilho que passa uma vez, só nos
+     raros/platina. `still` e reduced-motion desligam junto com o resto. */
+  .toast.rare, .toast.platinum { position: relative; overflow: hidden; }
+  .toast.rare::after, .toast.platinum::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,0.13) 50%, transparent 65%);
+    transform: translateX(-120%);
+    animation: sheen 1100ms ease-out 220ms 1;
+    pointer-events: none;
+  }
+  @keyframes sheen { to { transform: translateX(120%); } }
 
   .icon-wrap {
     width: 64px;
     height: 64px;
     flex-shrink: 0;
-    border-radius: 10px;
+    border-radius: 8px;
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--surface-3);
     display: flex;
     align-items: center;
     justify-content: center;
     position: relative;
   }
+  /* Platina e raro ganham um anel de acento, como o troféu na UI. */
+  .toast.platinum .icon-wrap { box-shadow: 0 0 0 1.5px rgba(255, 209, 102, 0.55); }
+  .toast.rare .icon-wrap { box-shadow: 0 0 0 1.5px rgba(127, 208, 255, 0.5); }
 
   .icon {
     width: 64px;
@@ -57,30 +106,46 @@
   .icon.loaded { display: block; }
 
   .icon-fallback {
-    font-size: 36px;
-    transition: opacity 0.2s;
+    font-size: 30px;
+    color: var(--text-2);
   }
 
-  .icon-wrap:has(.icon.loaded) .icon-fallback { opacity: 0; }
+  .icon-wrap:has(.icon.loaded) .icon-fallback { display: none; }
 
   .texts {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
     min-width: 0;
     flex: 1;
+    padding-right: 4px;
   }
-  .heading { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #f5a623; }
-  .title { font-size: 15px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .desc { font-size: 12px; color: rgba(255, 255, 255, 0.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .heading {
+    font-size: 10px; font-weight: 700; line-height: 1.5;
+    text-transform: uppercase; letter-spacing: 0.12em;
+    color: var(--state-warn);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .toast.rare .heading { color: var(--state-info-soft); }
+  .toast.platinum .heading { color: var(--state-gold); }
+  .title {
+    font-size: 13px; font-weight: 600; line-height: 1.35;
+    color: var(--text-strong);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .desc {
+    font-size: 12px; line-height: 1.35;
+    color: var(--text-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 
-  .trophy { font-size: 36px; }
-  .trophy-animate { animation: trophy-rise 1.2s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards; }
-  @keyframes trophy-rise {
-    0% { opacity: 0; transform: translateY(40px) rotate(-90deg) scale(0.5); }
-    60% { opacity: 1; transform: translateY(-5px) rotate(10deg) scale(1.1); }
-    80% { transform: translateY(2px) rotate(-5deg) scale(0.95); }
-    100% { opacity: 1; transform: translateY(0) rotate(0deg) scale(1); }
+  .trophy { font-size: 30px; line-height: 1; color: var(--state-gold); }
+  .trophy-animate { animation: trophy-in 900ms cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards; }
+  @keyframes trophy-in {
+    0%   { opacity: 0; transform: translateY(18px) scale(0.55); }
+    60%  { opacity: 1; transform: translateY(-3px) scale(1.08); }
+    80%  { transform: translateY(1px) scale(0.97); }
+    100% { opacity: 1; transform: none; }
   }
 </style>
 </head>
@@ -101,33 +166,53 @@
     const variant = q.get("variant")
     const isPlatinum = variant === "platinum"
     const sound = q.get("sound")
+    const toast = document.getElementById("toast")
+    const img = document.getElementById("icon")
+    const fallback = document.getElementById("fallback")
+
     document.getElementById("heading").textContent = q.get("heading") || "Conquista desbloqueada!"
     document.getElementById("title").textContent = q.get("title") || ""
     document.getElementById("desc").textContent = q.get("desc") || " "
-    const toast = document.getElementById("toast")
     if (variant === "rare" || isPlatinum) toast.classList.add(variant)
     if (q.get("reducedMotion") === "1") toast.classList.add("still")
-    if (sound === "unlock" || sound === "platinum") new Audio(`sounds/${sound}.wav`).play().catch(() => {})
-    if (isPlatinum) {
-      toast.style.visibility = "visible"
-      document.getElementById("fallback").className = "trophy trophy-animate"
-
-      setTimeout(() => window.close(), 8000)
-    } else {
-      const icon = q.get("icon")
-      const show = () => { toast.style.visibility = "visible" }
-      if (icon) {
-        const img = document.getElementById("icon")
-        img.onload = () => { img.classList.add("loaded"); show() }
-        img.onerror = show
-        img.src = icon
-        // Fallback: se a imagem demorar mais que 2s, mostra de qualquer jeito.
-        setTimeout(show, 2000)
-      } else {
-        show()
-      }
-      setTimeout(() => { toast.classList.add("saindo"); setTimeout(() => window.close(), 300) }, 5000)
+    // Raridade em número: ocupa a linha de descrição quando não há jogo/desc
+    // mais específico, senão vira sufixo. pt-BR usa vírgula decimal.
+    const percent = q.get("percent") || ""
+    if (percent && !isPlatinum) {
+      const p = String(percent).replace(".", ",")
+      const descEl = document.getElementById("desc")
+      const base = (descEl.textContent || "").trim()
+      descEl.textContent = base ? `${base} · ${p}%` : `${p}% dos jogadores`
     }
+    // Caminho absoluto: com file:// + query, um `sounds/x.wav` relativo depende
+    // do documento e some se a query mudar de forma. new URL resolve contra o
+    // notify.html, que é onde os sons realmente estão.
+    if (sound === "unlock" || sound === "platinum") {
+      const src = new URL(`sounds/${sound}.wav`, location.href).href
+      new Audio(src).play().catch(() => {})
+    }
+
+    // O ícone da conquista existe nos TRÊS variantes — inclusive na platina,
+    // onde é o ícone do último desbloqueio. Antes o path da platina ignorava
+    // `icon` e caía sempre no emoji, mesmo com arte real disponível.
+    const icon = q.get("icon")
+    const show = () => {
+      toast.style.visibility = "visible"
+      if (!toast.classList.contains("still")) toast.classList.add("entrando")
+    }
+    if (icon) {
+      img.onload = () => { img.classList.add("loaded"); show() }
+      // Arte quebrada: mostra o toast assim mesmo, com o troféu no lugar.
+      img.onerror = () => { if (isPlatinum) fallback.className = "trophy trophy-animate"; show() }
+      img.src = icon
+      setTimeout(show, 1500) // rede lenta não pode segurar o toast
+    } else {
+      if (isPlatinum) fallback.className = "trophy trophy-animate"
+      show()
+    }
+    // Platina fica mais tempo: é o momento, não um aviso.
+    const dur = isPlatinum ? 7500 : 5000
+    setTimeout(() => { toast.classList.add("saindo"); setTimeout(() => window.close(), 280) }, dur)
   </script>
 </body>
 </html>

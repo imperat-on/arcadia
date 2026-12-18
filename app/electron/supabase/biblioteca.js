@@ -57,6 +57,10 @@ function saveState(st) {
   writeJson(STATE(), st)
 }
 
+function segundosLocais(data) {
+  return Math.max(0, Number(data?.playtime_added_seconds) || 0, (Number(data?.playtime_added_minutes) || 0) * 60)
+}
+
 async function usuarioAtual() {
   const { data } = await getClient().auth.getUser()
   return data?.user ?? null
@@ -242,7 +246,7 @@ async function push() {
   // Horas: delta acumulado desde o último push
   const p_playtime = []
   for (const [gid, data] of Object.entries(overrides)) {
-    const total = Number(data?.playtime_added_minutes) || 0
+    const total = Math.floor(segundosLocais(data) / 60)
     const base = Number(wp[gid]) || 0
     if (total > base) p_playtime.push({ appid: gid, minutes: total - base })
   }
@@ -292,17 +296,16 @@ async function pull() {
   // Horas por CONTA Steam: as linhas ficam no estado para a tela somar as contas
   // (o servidor guarda o maior valor por conta, então a mesma conta nunca entra
   // duas vezes). Sem servidor novo, o RPC erra e o app segue como estava.
+  let horasSteam = null
   try {
     const { data: linhasSteam, error: erroSteam } = await getClient().rpc("pull_steam_playtime")
-    if (!erroSteam && Array.isArray(linhasSteam)) {
-      const stSteam = loadState()
-      stSteam.steamPlaytime = linhasSteam
-      saveState(stSteam)
-    }
+    if (!erroSteam && Array.isArray(linhasSteam)) horasSteam = linhasSteam
   } catch {}
+  if (!contaAindaAtiva(contexto)) return false
 
   let mudou = false
   const st = loadState()
+  if (horasSteam) st.steamPlaytime = horasSteam
   const enviados = st.libPush || {}
   const wp = st.playtimePush || {}
   // Posse: owned_games.json ausente (null) significa "possui tudo" (ainda
@@ -561,10 +564,12 @@ async function pull() {
   let playtimeNeedsPush = false
   for (const row of data) {
     const total = Number(row.minutes) || 0
-    const local = Number(overrides[row.appid]?.playtime_added_minutes) || 0
+    const local = Math.floor(segundosLocais(overrides[row.appid]) / 60)
     const merged = resolvePlaytimeConflict(local, total)
     if (merged > local) {
-      overrides[row.appid] = { ...(overrides[row.appid] || {}), playtime_added_minutes: merged }
+      const registro = { ...overrides[row.appid], playtime_added_seconds: merged * 60 }
+      delete registro.playtime_added_minutes
+      overrides[row.appid] = registro
       wp[row.appid] = merged
       mudou = true
     } else if (total < local && Number(wp[row.appid]) > total) {

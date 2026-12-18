@@ -9,19 +9,20 @@ const { trophySets, platinumForGame } = require("../electron/achievements/platin
 const main = fs.readFileSync(path.join(__dirname, "../electron/main.js"), "utf8")
 const code = main.slice(main.indexOf("const JANELA_TOAST_S ="), main.indexOf("// Callback de revogo"))
 
-test("preferência de som pode ser gravada pelo IPC de configuração", () => {
+test("preferências de aviso de conquistas podem ser gravadas pelo IPC de configuração", () => {
   const allowlist = main.split("const ALLOWED_CONFIG = new Set([")[1].split("])")[0]
   assert.match(allowlist, /"achievement_sound"/)
+  assert.match(allowlist, /"steam_achievement_arcadia"/)
 })
 
-function setup({ running = false, focused = true, config = {}, reducedMotion = false, appid = "570", items, platinumCelebrated } = {}) {
-  const notices = [], events = []
+function setup({ running = false, focused = true, config = {}, reducedMotion = false, appid = "570", items, platinumCelebrated, source } = {}) {
+  const notices = [], events = [], synced = []
   const now = 1_800_000_000
   let disk = JSON.stringify({ [appid]: { platinumCelebrated, items: items || [{ apiname: "A", block: 0, bit: 0, title: "Campeão", percent: 2.5 }] } })
   const unlock = vm.runInNewContext(`${code}\nonUnlockAchievement`, {
     path, DATA_DIR: "/test", caminhoConta: file => file,
     fs: { readFileSync: () => disk, writeFileSync: (_file, value) => { disk = value } },
-    require: id => id === "./debug" ? { log() {} } : { enqueue() {}, scheduleNow() {} },
+    require: id => id === "./debug" ? { log() {} } : { enqueue(rows) { synced.push(...rows) }, scheduleNow() {} },
     aliasesOf: item => [item.apiname],
     platinumForGame,
     win: { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, webContents: { send: (...args) => events.push(args) } },
@@ -31,8 +32,25 @@ function setup({ running = false, focused = true, config = {}, reducedMotion = f
     showAchievementToast: (...args) => notices.push(args),
     Date: { now: () => now * 1000 },
   })
-  return { now, notices, events, unlock: (age = 0, options) => unlock({ appid, key: "0|0", title: "Campeão", unlock: now - age }, options), state: () => JSON.parse(disk)[appid].items[0] }
+  return { now, notices, events, synced, unlock: (age = 0, options) => unlock({ appid, key: "0|0", title: "Campeão", unlock: now - age, source }, options), state: () => JSON.parse(disk)[appid].items[0] }
 }
+
+test("conquista da Steam atualiza progresso e sync sem duplicar o aviso por padrão", () => {
+  const s = setup({ source: "steam", running: true })
+  s.unlock()
+  assert.equal(s.state().achieved, true)
+  assert.equal(s.synced.length, 1)
+  assert.equal(s.events[0][1].notice, null)
+  assert.equal(s.notices.length, 0)
+})
+
+test("Arcadia anuncia conquistas Steam quando o modo é ativado em Geral", () => {
+  const s = setup({ source: "steam", running: true, config: { steam_achievement_arcadia: true } })
+  s.unlock(); s.unlock()
+  assert.equal(s.notices.length, 1)
+  assert.equal(s.events[0][1].notice, "native")
+  assert.equal(s.synced.length, 1)
+})
 
 test("último troféu base promove o mesmo aviso nativo a platina sem contar DLC", () => {
   const appid = "268910"
@@ -105,11 +123,11 @@ test("HTML nativo não tenta tocar áudio com som desligado e mantém o visual r
   const nodes = new Map()
   const audio = []
   const document = { getElementById(id) {
-    if (!nodes.has(id)) nodes.set(id, { style: {}, classList: { add: value => classes.add(value) } })
+    if (!nodes.has(id)) nodes.set(id, { style: {}, classList: { add: value => classes.add(value), contains: value => classes.has(value) } })
     return nodes.get(id)
   } }
   const run = sound => vm.runInNewContext(script, {
-    URLSearchParams, document, location: { search: `?variant=rare&sound=${sound}&reducedMotion=1&desc=Meu+jogo` },
+    URL, URLSearchParams, document, location: new URL(`file:///arcadia/notify.html?variant=rare&sound=${sound}&reducedMotion=1&desc=Meu+jogo`),
     setTimeout() {}, Audio: class { constructor(src) { audio.push(src) } play() { return Promise.resolve() } },
   })
   run("off")
@@ -119,7 +137,7 @@ test("HTML nativo não tenta tocar áudio com som desligado e mantém o visual r
   assert.equal(nodes.get("desc").textContent, "Meu jogo")
   assert.equal(nodes.get("toast").style.visibility, "visible")
   run("unlock")
-  assert.deepEqual(audio, ["sounds/unlock.wav"])
+  assert.deepEqual(audio, ["file:///arcadia/sounds/unlock.wav"])
 })
 
 test("captura FLT usa data do arquivo, não a data da varredura", t => {

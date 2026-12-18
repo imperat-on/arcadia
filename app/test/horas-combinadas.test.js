@@ -19,7 +19,7 @@ const ler = (rel) => fs.readFileSync(path.join(root, rel), "utf8")
 test("o componente usa o MAIOR dos dois, nunca a soma", () => {
   const fonte = ler("src/components/desktop/HorasNaSteam.tsx")
   assert.ok(
-    /const total = Math\.max\(minutosSteam, Number\(minutosArcadia\)/.test(fonte),
+    /const base = Math\.max\(Number\(minutosArcadia\)[^\n]*\n[\s\S]*?const doArcadia = base \+ Math\.max\(0, aoVivo\)\s*const total = Math\.max\(minutosSteam, doArcadia\)/.test(fonte),
     "o total é o maior entre Steam e Arcadia",
   )
   assert.ok(

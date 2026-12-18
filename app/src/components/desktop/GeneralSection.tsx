@@ -120,6 +120,13 @@ export function GeneralSection({ onSaved }: { onSaved: () => void }) {
           value={cfg.achievement_sound !== false}
           onChange={(v) => set("achievement_sound", v)}
         />
+        <SteamAchievementNotice
+          value={cfg.steam_achievement_arcadia === true}
+          onSaved={(value) => {
+            setCfg((current) => ({ ...current, steam_achievement_arcadia: value }))
+            onSaved()
+          }}
+        />
         <Toggle
           label={t("settings.check_updates.label")}
           desc={t("settings.check_updates.desc")}
@@ -188,6 +195,67 @@ export function GeneralSection({ onSaved }: { onSaved: () => void }) {
 /* ------------------------------------------------------------------ */
 /*  Componentes base (mesmo visual do resto das Configurações)         */
 /* ------------------------------------------------------------------ */
+
+function SteamAchievementNotice({ value, onSaved }: { value: boolean; onSaved: (value: boolean) => void }) {
+  const { t } = useI18n()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const api = window.launcherAPI
+
+  async function openSteam() {
+    setBusy(true)
+    setError("")
+    try {
+      const result = await api?.steamAbrirNotificacoes()
+      if (!result?.ok) setError("settings.steam_achievement.open_error")
+    } catch {
+      setError("settings.steam_achievement.open_error")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function change(next: boolean) {
+    setBusy(true)
+    setError("")
+    try {
+      const result = await api?.setConfig({ steam_achievement_arcadia: next })
+      if (result?.ok && result.config?.steam_achievement_arcadia === next) onSaved(next)
+      else setError("settings.steam_achievement.save_error")
+    } catch {
+      setError("settings.steam_achievement.save_error")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Row
+        label={t("settings.steam_achievement.steam_label")}
+        desc={t("settings.steam_achievement.steam_desc")}
+        control={
+          <button
+            type="button"
+            onClick={openSteam}
+            disabled={!api || busy}
+            className="rounded-lg border border-white/10 bg-[color:var(--surface-2)] px-3 py-1.5 text-[12px] text-white/70 transition-colors hover:border-white/25 hover:text-white disabled:opacity-60"
+          >
+            {t("settings.steam_achievement.open")}
+          </button>
+        }
+      />
+      <Toggle
+        label={t("settings.steam_achievement.label")}
+        desc={t(value ? "settings.steam_achievement.active" : "settings.steam_achievement.desc")}
+        value={value}
+        disabled={!api || busy}
+        onChange={change}
+      />
+      {error && <p role="alert" className="px-3 text-xs text-[color:var(--text-2)]">{t(error)}</p>}
+    </>
+  )
+}
 
 // Verificação manual, para quem desligou a automática — e o único lugar onde
 // o motivo de o clone estar bloqueado aparece por escrito. Sem isto, quem tem
@@ -295,6 +363,7 @@ function Toggle({
       control={
         <button
           role="switch"
+          aria-label={label}
           aria-checked={value}
           disabled={disabled}
           onClick={() => onChange(!value)}

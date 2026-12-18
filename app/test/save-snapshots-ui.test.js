@@ -31,6 +31,7 @@ test("painel de salvamentos usa o IPC de snapshots e o seletor de pastas", () =>
     /launcherAPI\.savesDelete\(\{[\s\S]*gameId: game\.id[\s\S]*snapshotId: snapshot\.id[\s\S]*\}\)/,
   )
   assert.match(PANEL, /launcherAPI\?\.pickFolder/)
+  assert.match(PANEL, /launcherAPI\?\.savesPickTarget\?\.\(game\.id\)/)
 })
 
 test("as três traduções têm as mensagens do painel", () => {

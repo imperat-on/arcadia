@@ -20,25 +20,106 @@ const REPO = "imperat-on/arcadia"
 const BRANCH = "master"
 const API = `https://api.github.com/repos/${REPO}`
 
+// Qual `git` usar.
+//
+// No Windows o PATH pode conter um `git.exe` que existe mas NÃO pode ser
+// spawnado (shim de MSYS/ucrt64 de outro programa, antivírus bloqueando,
+// instalação quebrada). `execFile("git", ...)` então lança EPERM — e como o
+// throw é SÍNCRONO, não passa pelo callback e vira rejeição do IPC
+// `update:state`, que o renderer mostra como diálogo de erro.
+//
+// Aqui a ordem é: override explícito, os caminhos conhecidos do Git for
+// Windows (existem e rodam), e só então o PATH.
+let gitCache = null
+
+function candidatosGit() {
+  const out = []
+  if (process.env.ARCADIA_GIT) out.push(process.env.ARCADIA_GIT)
+  if (process.platform === "win32") {
+    for (const pf of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
+      if (pf) out.push(path.join(pf, "Git", "cmd", "git.exe"))
+    }
+    out.push("C:\\Program Files\\Git\\cmd\\git.exe")
+    out.push("C:\\Program Files (x86)\\Git\\cmd\\git.exe")
+    out.push(path.join(process.env.LOCALAPPDATA || "", "Programs", "Git", "cmd", "git.exe"))
+  } else {
+    out.push("/usr/bin/git", "/usr/local/bin/git")
+  }
+  out.push("git")
+  return out
+}
+
+function gitBin() {
+  if (gitCache) return gitCache
+  for (const c of candidatosGit()) {
+    if (c === "git") continue // o PATH é o último recurso, testado em run()
+    try {
+      if (!fs.existsSync(c)) continue
+      require("child_process").execFileSync(c, ["--version"], {
+        timeout: 5000,
+        windowsHide: true,
+        stdio: "ignore",
+      })
+      gitCache = c
+      return c
+    } catch {
+      /* existe mas não roda: próximo candidato */
+    }
+  }
+  gitCache = "git"
+  return gitCache
+}
+
 /** Roda um comando e devolve { ok, saida, erro }, sem nunca lançar. */
 function run(cmd, args, opts = {}) {
   return new Promise((resolve) => {
-    execFile(
-      cmd,
-      args,
-      { cwd: RAIZ, timeout: 10 * 60 * 1000, maxBuffer: 8 * 1024 * 1024, ...opts },
-      (e, stdout, stderr) => {
-        resolve({
-          ok: !e,
-          saida: String(stdout || "").trim(),
-          erro: e ? String(stderr || e.message || "").trim() : "",
-        })
-      },
-    )
+    // O `execFile` lança EPERM/ENOENT de forma SÍNCRONA em alguns casos — fora
+    // do callback. Sem este try, o throw escapa do executor da Promise e o IPC
+    // que chamou recebe uma rejeição em vez de um resultado. Já aconteceu:
+    // `update:state` virava diálogo "Error invoking remote method".
+    let chamado = null
+    try {
+      chamado = execFile(
+        cmd,
+        args,
+        { cwd: RAIZ, timeout: 10 * 60 * 1000, maxBuffer: 8 * 1024 * 1024, ...opts },
+        (e, stdout, stderr) => {
+          resolve({
+            ok: !e,
+            saida: String(stdout || "").trim(),
+            erro: e ? String(stderr || e.message || "").trim() : "",
+          })
+        },
+      )
+    } catch (e) {
+      resolve({ ok: false, saida: "", erro: String(e.message || e) })
+      return
+    }
+    chamado?.on?.("error", (e) => {
+      resolve({ ok: false, saida: "", erro: String(e.message || e) })
+    })
   })
 }
 
-const git = (...args) => run("git", args)
+const git = (...args) => run(gitBin(), args)
+
+const NPM_ARGS = {
+  version: ["--version"],
+  deps: ["install", "--no-audit", "--no-fund"],
+  build: ["run", "build"],
+}
+
+function runNpm(step) {
+  const args = NPM_ARGS[step]
+  const opts = { cwd: APP, windowsHide: true }
+  // No Windows, o npm padrão é npm.cmd. execFile só executa binários nativos.
+  // O texto entregue ao cmd é composto exclusivamente pelos argumentos acima.
+  if (process.platform === "win32") {
+    const cmd = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe")
+    return run(cmd, ["/d", "/s", "/c", `npm ${args.join(" ")}`], opts)
+  }
+  return run("npm", args, opts)
+}
 
 /**
  * Este clone pode receber atualização automática?
@@ -53,6 +134,8 @@ async function estado() {
   }
 
   const branch = await git("rev-parse", "--abbrev-ref", "HEAD")
+  // Falha de git (não roda, não é repo, timeout) é resposta, não exceção: quem
+  // chamou precisa de um objeto para mostrar, nunca de uma rejeição de IPC.
   if (!branch.ok) return { podeAtualizar: false, motivo: "sem-git" }
   if (branch.saida !== BRANCH) {
     return { podeAtualizar: false, motivo: "branch", detalhe: branch.saida }
@@ -132,6 +215,9 @@ async function aplicar(onProgresso, depsMudaram = false) {
   const st = await estado()
   if (!st.podeAtualizar) return { ok: false, error: `bloqueado: ${st.motivo}`, ...st }
 
+  const npmVersion = await runNpm("version")
+  if (!npmVersion.ok) return { ok: false, error: npmVersion.erro || "npm indisponível" }
+
   passo("pull")
   // --ff-only de propósito: se não avançar limpo, é para PARAR. Um merge ou
   // um reset automático aqui poderia descartar coisa do usuário.
@@ -140,12 +226,12 @@ async function aplicar(onProgresso, depsMudaram = false) {
 
   if (depsMudaram) {
     passo("deps")
-    const npm = await run("npm", ["install", "--no-audit", "--no-fund"], { cwd: APP })
+    const npm = await runNpm("deps")
     if (!npm.ok) return { ok: false, error: npm.erro || "npm install falhou" }
   }
 
   passo("build")
-  const build = await run("npm", ["run", "build"], { cwd: APP })
+  const build = await runNpm("build")
   // Build quebrado não pode virar reinício: o app continua de pé com o dist/
   // anterior e quem decide o que fazer é o usuário, vendo o erro.
   if (!build.ok) return { ok: false, error: build.erro || "build falhou" }

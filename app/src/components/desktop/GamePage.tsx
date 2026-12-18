@@ -53,6 +53,7 @@ export function GamePage({
   embedded,
   rodando: rodandoExterno,
   abrindo: abrindoExterno,
+  playtimeDisabled = false,
   onStop,
   onCancel,
 }: {
@@ -66,6 +67,7 @@ export function GamePage({
   /** Estado/ações do launcher pai, quando a página está embutida. */
   rodando?: boolean
   abrindo?: boolean
+  playtimeDisabled?: boolean
   onStop?: () => void
   onCancel?: () => void
 }) {
@@ -101,6 +103,14 @@ export function GamePage({
   const abrindoLocal = mesmaSessao && jogoAtivo.pendente
   const rodando = rodandoExterno ?? rodandoLocal
   const abrindo = abrindoExterno ?? abrindoLocal
+
+  // Início da sessão para o contador ao vivo. O arquivo de horas só é gravado
+  // quando o jogo fecha, então sem isto o número na tela ficava parado durante
+  // toda a partida.
+  const [rodandoDesde, setRodandoDesde] = useState<number | undefined>(undefined)
+  useEffect(() => {
+    setRodandoDesde((atual) => (rodando ? atual ?? Date.now() : undefined))
+  }, [rodando])
 
   // Dados reais: tamanhos (legendary, Epic) e requisitos (Steam appdetails).
   useEffect(() => {
@@ -240,8 +250,10 @@ export function GamePage({
             )}
             <div className="mt-1.5">
               <HorasNaSteam
+                key={g.id}
                 appid={String(g.id || g.appid || "")}
                 minutosArcadia={g.playtime_minutes || 0}
+                rodandoDesde={rodando && !playtimeDisabled ? rodandoDesde : undefined}
               />
             </div>
             <p className="mt-3 min-h-0 flex-1 overflow-y-auto text-[13px] leading-relaxed text-white/65">

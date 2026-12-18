@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld("launcherAPI", {
   gameStats: (appid) => ipcRenderer.invoke("game:stats", appid),
   savesList: (gameId) => ipcRenderer.invoke("saves:list", gameId),
   savesCreate: (payload) => ipcRenderer.invoke("saves:create", payload),
+  savesPickTarget: (gameId) => ipcRenderer.invoke("saves:pickTarget", gameId),
   savesRestore: (payload) => ipcRenderer.invoke("saves:restore", payload),
   savesDelete: (payload) => ipcRenderer.invoke("saves:delete", payload),
   storeStatus: () => ipcRenderer.invoke("store:status"),
@@ -62,6 +63,7 @@ contextBridge.exposeInMainWorld("launcherAPI", {
   storeAddToSteam: (payload) => ipcRenderer.invoke("store:addToSteam", payload),
   storeValidarChaveHubcap: (chave) => ipcRenderer.invoke("store:validarChaveHubcap", chave),
   steamContaStatus: () => ipcRenderer.invoke("steam:contaStatus"),
+  steamAbrirNotificacoes: () => ipcRenderer.invoke("steam:abrirNotificacoes"),
   steamVincularConta: () => ipcRenderer.invoke("steam:vincularConta"),
   steamCapturarAgora: () => ipcRenderer.invoke("steam:capturarAgora"),
   steamHorasDoJogo: (appid) => ipcRenderer.invoke("steam:horasDoJogo", appid),
@@ -248,6 +250,13 @@ contextBridge.exposeInMainWorld("launcherAPI", {
     const h = () => cb()
     ipcRenderer.on("library:changed", h)
     return () => ipcRenderer.removeListener("library:changed", h)
+  },
+  // Tempo de jogo gravado ao encerrar uma sessão: a tela mostra o número novo
+  // sem esperar um reload da biblioteca inteira.
+  onPlaytimeChanged: (cb) => {
+    const h = (_e, data) => cb(data)
+    ipcRenderer.on("playtime:changed", h)
+    return () => ipcRenderer.removeListener("playtime:changed", h)
   },
   onPluginsChanged: (cb) => {
     const h = () => cb()

@@ -1314,19 +1314,23 @@ async function buscarSteamSpyCompleta(url) {
 // Pasta de instalação do jogo.
 function steamAppsDirs() {
   const home = os.homedir()
-  const dirs = new Set()
+  const dirs = new Map()
+  // Windows compara caminho sem case; o registro e o libraryfolders.vdf
+  // discordam na capitalização e o mesmo steamapps entrava duas vezes.
+  const chave = (p) => (process.platform === "win32" ? p.toLowerCase() : p)
+  const add = (p) => dirs.set(chave(p), p)
   if (process.platform === "win32") {
     const { findSteamDir } = require("./steam-path")
     const base = findSteamDir()
     const main = path.join(base, "steamapps")
-    dirs.add(main)
+    add(main)
     try {
       const vdf = fs.readFileSync(path.join(main, "libraryfolders.vdf"), "utf-8")
       for (const m of vdf.matchAll(/"path"\s+"([^"]+)"/g)) {
-        dirs.add(path.join(m[1].replace(/\\\\/g, "/").replace(/\//g, "\\"), "steamapps"))
+        add(path.join(m[1].replace(/\\\\/g, "/").replace(/\//g, "\\"), "steamapps"))
       }
     } catch {}
-    return [...dirs]
+    return [...dirs.values()]
   }
   const bases = [
     path.join(home, ".steam", "steam"),
@@ -1335,15 +1339,15 @@ function steamAppsDirs() {
   ]
   for (const base of bases) {
     const main = path.join(base, "steamapps")
-    dirs.add(main)
+    add(main)
     try {
       const vdf = fs.readFileSync(path.join(main, "libraryfolders.vdf"), "utf-8")
       for (const m of vdf.matchAll(/"path"\s+"([^"]+)"/g)) {
-        dirs.add(path.join(m[1].replace(/\\\\/g, "/"), "steamapps"))
+        add(path.join(m[1].replace(/\\\\/g, "/"), "steamapps"))
       }
     } catch {}
   }
-  return [...dirs]
+  return [...dirs.values()]
 }
 
 function gameInstallDir(g) {
@@ -2271,48 +2275,107 @@ function addToSteam(appid) {
   }
 }
 
-// Bibliotecas Steam (multi-drive): lê steamapps/libraryfolders.vdf.
-// Cada biblioteca é uma pasta "SteamLibrary" com steamapps/ dentro.
-function steamLibraries() {
-  const home = os.homedir()
-  const raizes = [
-    path.join(home, ".steam", "steam", "steamapps"),
-    path.join(home, ".local", "share", "Steam", "steamapps"),
-    path.join(
-      home,
-      ".var",
-      "app",
-      "com.valvesoftware.Steam",
-      ".local",
-      "share",
-      "Steam",
-      "steamapps",
-    ),
-  ]
-  const libs = []
-  for (const raiz of raizes) {
-    const vdf = path.join(raiz, "libraryfolders.vdf")
-    if (!fs.existsSync(vdf)) continue
-    const txt = fs.readFileSync(vdf, "utf-8")
-    // Formato: "0" { "path" "/x/SteamLibrary" ... } — pega todos os "path".
-    for (const m of txt.matchAll(/"path"\s+"([^"]+)"/g)) {
-      const p = m[1].replace(/\\\\/g, "/")
-      const apps = path.join(p, "steamapps")
-      if (!libs.some((l) => l.path === apps)) libs.push({ path: apps, steamDir: p })
+// Jogos instalados na Steam, varrendo os .acf de TODAS as bibliotecas.
+//
+// Por que existe: até aqui só `pending_games.json` marcava `installed: true`, e
+// só o download feito pelo próprio Arcadia escreve lá. Jogo instalado direto
+// pela Steam (o caso normal) nunca aparecia como instalado — a página só
+// oferecia "Baixar" mesmo com o jogo no disco, em qualquer SSD.
+//
+// `StateFlags & 4` = fully installed. Um app em update/validação tem outros
+// bits e não deve contar como instalado.
+const INSTALADOS_TTL_MS = 15000
+let cacheInstalados = { quando: 0, valor: null }
+
+function campoAcf(txt, nome) {
+  const m = new RegExp(`"${nome}"\\s+"([^"]*)"`).exec(txt)
+  return m ? m[1] : ""
+}
+
+function steamInstalledApps({ fresco = false } = {}) {
+  if (
+    !fresco &&
+    cacheInstalados.valor &&
+    Date.now() - cacheInstalados.quando < INSTALADOS_TTL_MS
+  ) {
+    return cacheInstalados.valor
+  }
+  const mapa = new Map()
+  for (const dir of steamAppsDirs()) {
+    let arquivos = []
+    try {
+      arquivos = fs.readdirSync(dir)
+    } catch {
+      continue
     }
+    for (const f of arquivos) {
+      const m = /^appmanifest_(\d+)\.acf$/.exec(f)
+      if (!m) continue
+      try {
+        const txt = fs.readFileSync(path.join(dir, f), "utf-8")
+        const installdir = campoAcf(txt, "installdir")
+        mapa.set(m[1], {
+          appid: m[1],
+          name: campoAcf(txt, "name"),
+          installdir,
+          size_on_disk: Number(campoAcf(txt, "SizeOnDisk")) || 0,
+          state_flags: Number(campoAcf(txt, "StateFlags")) || 0,
+          steamapps: dir,
+          path: installdir ? path.join(dir, "common", installdir) : "",
+          arcadia: txt.includes('"ArcadiaDownload"'),
+        })
+      } catch {
+        /* acf ilegível: ignora, a próxima passada tenta de novo */
+      }
+    }
+  }
+  cacheInstalados = { quando: Date.now(), valor: mapa }
+  return mapa
+}
+
+/** Carimbo da varredura — entra na chave de cache da biblioteca. */
+function carimboInstalados() {
+  return [...steamInstalledApps().keys()].sort().join(",")
+}
+
+function invalidarInstalados() {
+  cacheInstalados = { quando: 0, valor: null }
+}
+
+// Bibliotecas Steam (multi-drive): a principal + todo "path" do
+// steamapps/libraryfolders.vdf, em qualquer disco e nas duas plataformas.
+function steamLibraries() {
+  const libs = []
+  // Windows é case-insensitive: "c:\...\steam" e "C:\...\Steam" são a MESMA
+  // biblioteca. Dedupe por chave normalizada, senão o vdf (minúsculas) e o
+  // registro (maiúsculas) rendem a lista duplicada na UI.
+  const chave = (p) => (process.platform === "win32" ? p.toLowerCase() : p)
+  const vistos = new Set()
+  for (const dir of steamAppsDirs()) {
+    if (!fs.existsSync(dir)) continue
+    const k = chave(dir)
+    if (vistos.has(k)) continue
+    vistos.add(k)
+    libs.push({ path: dir, steamDir: path.dirname(dir) })
   }
   // Garante ao menos a principal.
   if (!libs.length) {
     const principal = findSteamDir()
     libs.push({ path: path.join(principal, "steamapps"), steamDir: principal })
   }
-  // Espaço livre (df) por biblioteca.
+  // Espaço livre por biblioteca. `df` não existe no Windows — statfs resolve
+  // nas duas plataformas e evita subprocess.
   return libs.map((l) => {
     let free = 0
     try {
-      const { execFileSync } = require("child_process")
-      const out = execFileSync("df", ["-BG", "--output=avail", l.path], { encoding: "utf-8" })
-      free = parseInt(out.trim().split("\n").pop(), 10) || 0
+      if (typeof fs.statfsSync === "function") {
+        const st = fs.statfsSync(l.path)
+        free = Math.floor((Number(st.bsize) * Number(st.bavail)) / 1024 ** 3)
+      } else {
+        const { execFileSync } = require("child_process")
+        const out = execFileSync("df", ["-BG", "--output=avail", l.path], { encoding: "utf-8" })
+        free = parseInt(out.trim().split("\n").pop(), 10) || 0
+      }
     } catch {}
     return { ...l, free }
   })
@@ -2461,6 +2524,9 @@ module.exports = {
   removeDownloaded,
   arcadiaDownloaded,
   steamLibraries,
+  steamInstalledApps,
+  carimboInstalados,
+  invalidarInstalados,
   findSteamDir,
   status,
   fetchAppName,

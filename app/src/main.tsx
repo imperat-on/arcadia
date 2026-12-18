@@ -94,7 +94,12 @@ function Root() {
         </Suspense>
         {erro && (
         <div className="fixed bottom-6 right-6 z-[9999] max-w-md rounded-lg bg-red-900/95 text-white px-5 py-4 shadow-2xl border border-red-500/50 backdrop-blur">
-          <div className="font-bold mb-1">{t("launch.falha")}</div>
+          {/* Este toast recebe erro de QUALQUER chamada IPC (update, sync,
+              conquistas), não só de lançamento. O título fixo em
+              "launch.falha" fazia um erro de update aparecer como "Falha ao
+              lançar jogo" — o erro real ficava escondido atrás de um rótulo
+              errado. Título neutro; a mensagem abaixo diz o que aconteceu. */}
+          <div className="font-bold mb-1">{t("erro.generico")}</div>
           <div className="text-sm whitespace-pre-line opacity-90">{erro}</div>
           <button onClick={() => setErro(null)} className="mt-3 text-xs underline">
             {t("common.fechar")}

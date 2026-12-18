@@ -23,13 +23,39 @@ function absoluteDirectory(value) {
 }
 
 function inside(parent, child) {
-  const base = path.resolve(parent) + path.sep
-  return path.resolve(child).startsWith(base)
+  const relative = path.relative(parent, child)
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
 }
 
 function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => new Date() } = {}) {
   if (!snapshotsDir) throw new Error("snapshotsDir é obrigatório")
   const root = path.resolve(snapshotsDir)
+  const selectedTargets = new WeakMap()
+
+  function existingDirectory(directory) {
+    try {
+      const stat = fsImpl.lstatSync(directory)
+      return stat.isDirectory() && !stat.isSymbolicLink() ? fsImpl.realpathSync(directory) : ""
+    } catch {
+      return ""
+    }
+  }
+
+  function validTarget(target) {
+    if (!target || target === path.parse(target).root) return false
+    const storage = existingDirectory(root) || root
+    const home = existingDirectory(os.homedir()) || os.homedir()
+    const temp = existingDirectory(os.tmpdir()) || os.tmpdir()
+    return ![storage, home, temp].some((directory) => path.relative(directory, target) === "") &&
+      !inside(storage, target) && !inside(target, storage) && !inside(target, home) && !inside(target, temp)
+  }
+
+  function authorizeTarget(gameId, directory, owner, account = null) {
+    const target = existingDirectory(absoluteDirectory(directory))
+    if (!gameId || !owner || !validTarget(target)) return { ok: false }
+    selectedTargets.set(owner, { gameId: String(gameId), target, account })
+    return { ok: true, path: target }
+  }
 
   function gameDir(gameId) {
     return path.join(root, safePart(gameId, "unknown"))
@@ -111,31 +137,31 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
     }
   }
 
-  function restore({ gameId, snapshotId, targetDir, backup = true } = {}) {
-    const target = absoluteDirectory(targetDir)
+  function restore({ gameId, snapshotId, targetDir, backup = true } = {}, { owner, account = null } = {}) {
+    const requested = absoluteDirectory(targetDir)
+    const existing = existingDirectory(requested)
+    const target = existing || requested
+    const selected = owner && selectedTargets.get(owner)
+    const allowed = owner
+      ? Boolean(existing && selected?.account === account && selected.gameId === String(gameId) && path.relative(selected.target, target) === "")
+      : Boolean(target && [os.homedir(), os.tmpdir()].some((directory) => inside(existingDirectory(directory) || directory, target)))
     const id = safePart(snapshotId, "")
     const directory = path.join(gameDir(gameId), id)
-    const data = path.join(directory, "data")
-    const manifest = readManifest(path.join(directory, "manifest.json"))
-    // SEGURANCA: o renderer nunca e fonte de verdade para targetDir.
-        // targetDir absoluto arbitrario (ex: /etc, C:\Windows) permitiria
-        // sobrescrever arquivos do sistema com dados de save. So restaurar
-        // para diretorios sob o home do usuario ou temp (testes).
-        const home = os.homedir()
-        const tmp = os.tmpdir()
-        const dentroDoHome = target && (target === home || target.startsWith(home + path.sep))
-        const dentroDoTmp = target && (target === tmp || target.startsWith(tmp + path.sep))
-        if (!target || (!dentroDoHome && !dentroDoTmp) || !id || !inside(root, directory) || !manifest || manifest.gameId !== String(gameId)) {
+    if (!allowed || !validTarget(target) || !id || id !== snapshotId || !inside(root, directory)) {
       return { ok: false, error: "snapshot_invalido" }
     }
-    if (!fsImpl.existsSync(data) || !fsImpl.statSync(data).isDirectory()) {
-      return { ok: false, error: "snapshot_sem_dados" }
+    const data = path.join(directory, "data")
+    const manifest = readManifest(path.join(directory, "manifest.json"))
+    if (!manifest || manifest.id !== id || manifest.gameId !== String(gameId)) {
+      return { ok: false, error: "snapshot_invalido" }
     }
+    if (!existingDirectory(data)) return { ok: false, error: "snapshot_sem_dados" }
+
     const temporary = `${target}.arcadia-restore-${crypto.randomUUID().slice(0, 8)}`
     let previousPath = ""
-    const backupPath = backup ? `${target}.arcadia-backup-${Date.now()}` : ""
+    let backupPath = ""
     try {
-      if (fsImpl.lstatSync(data).isSymbolicLink()) return { ok: false, error: "snapshot_invalido" }
+      if (fsImpl.existsSync(target) && !existing) return { ok: false, error: "snapshot_invalido" }
       fsImpl.rmSync(temporary, { recursive: true, force: true })
       fsImpl.cpSync(data, temporary, {
         recursive: true,
@@ -144,11 +170,15 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
         filter: (entry) => !fsImpl.lstatSync(entry).isSymbolicLink(),
       })
       if (fsImpl.existsSync(target)) {
-        previousPath = backupPath || `${target}.arcadia-rollback-${crypto.randomUUID().slice(0, 8)}`
+        const suffix = crypto.randomUUID().slice(0, 8)
+        previousPath = backup ? `${target}.arcadia-backup-${Date.now()}-${suffix}` : `${target}.arcadia-rollback-${suffix}`
         fsImpl.renameSync(target, previousPath)
+        if (backup) backupPath = previousPath
       }
       fsImpl.renameSync(temporary, target)
-      if (previousPath && !backup) fsImpl.rmSync(previousPath, { recursive: true, force: true })
+      if (previousPath && !backup) {
+        try { fsImpl.rmSync(previousPath, { recursive: true, force: true }) } catch {}
+      }
       return { ok: true, backupPath, snapshot: manifest }
     } catch (error) {
       try { fsImpl.rmSync(temporary, { recursive: true, force: true }) } catch {}
@@ -157,7 +187,7 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
       if (previousPath && !fsImpl.existsSync(target) && fsImpl.existsSync(previousPath)) {
         try { fsImpl.renameSync(previousPath, target) } catch {}
       }
-      return { ok: false, error: String(error.message || error), backupPath }
+      return { ok: false, error: String(error.message || error), backupPath: backupPath && fsImpl.existsSync(backupPath) ? backupPath : "" }
     }
   }
 
@@ -176,7 +206,7 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
     }
   }
 
-  return { create, list, restore, remove, safePart }
+  return { create, list, restore, remove, authorizeTarget, safePart }
 }
 
 module.exports = { SNAPSHOT_VERSION, createSnapshotService, safePart }

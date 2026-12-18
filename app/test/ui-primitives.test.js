@@ -94,10 +94,10 @@ test("diálogo novo não pode fugir do src/ui/Modal.tsx", () => {
   const foraDoPrimitivo = []
   for (const f of arquivosFonte()) {
     if (!f.endsWith(".tsx")) continue
-    const rel = path.relative(SRC, f)
-    if (rel === path.join("ui", "Modal.tsx")) continue
+    const rel = path.relative(SRC, f).split(path.sep).join("/")
+    if (rel === "ui/Modal.tsx") continue
     const texto = fs.readFileSync(f, "utf-8")
-    if (texto.includes('role="dialog"') && !/ui\/Modal/.test(texto)) foraDoPrimitivo.push(rel)
+    if (/(?:^|\s)role="dialog"/.test(texto) && !/ui\/Modal/.test(texto)) foraDoPrimitivo.push(rel)
   }
   const novos = foraDoPrimitivo.filter((f) => !DIVIDA_DIALOGOS.includes(f))
   assert.deepEqual(

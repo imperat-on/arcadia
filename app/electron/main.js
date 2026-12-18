@@ -79,7 +79,7 @@ const raEmulatorConfig = require("./retroachievements/emulator-config")
 const { getRetroachievementsConsoleId, getSystem } = require("./retro-systems")
 const { spawn, spawnSync, execFile, execFileSync } = require("child_process")
 const { restoreWindowFocus } = require("./window-focus")
-const { isProcessAlive, killProcessTree, isProcessRunning, isSteamRunning, isSteamGameRunning } = require("./process-tools")
+const { isProcessAlive, killProcessTree, isProcessRunning, isSteamRunning, isSteamGameRunningAsync, isSteamAppRunning } = require("./process-tools")
 const { findSteamExe } = require("./steam-path")
 const {
   buildExternalGamescopeCommand,
@@ -1018,6 +1018,9 @@ const armarPollJogo = () => {
           if (!wrapperSteam) {
             if (processSessionReady(grupo) && !grupo.stopRequested) {
               processoJogoVisto = true
+              // Duração vem do último sinal, não do spawn.
+              grupo.ultimoSinalEm = Date.now()
+              grupo.maxSessionMs = Date.now() - grupo.startedAt
               marcar(true)
             }
             sinalDeVida = 0
@@ -1047,23 +1050,52 @@ const armarPollJogo = () => {
         return
       }
       if (process.platform === "win32") {
-        // On Windows, check if the game process is actually running (under
-                // steamapps/common). isSteamRunning() only checks the Steam client,
-                // which stays in the tray after the game closes — a sessao nunca
-                // finalizava e o playtime nao era creditado.
-                const steamRunning = isSteamRunning()
-                const gameRunning = isSteamGameRunning()
-                if (gameRunning) {
-                  processoJogoVisto = true
-                } else if (steamRunning && !ultimoJogoAtivo?.stopRequested
-                    && Date.now() - sessaoArmadaEm < MAX_INICIO_STEAM_MS) {
-                  // Startup grace: Steam client running, game may still be starting
-                  sinalDeVida = 0
-                  return
-                }
-                if (gameRunning && !ultimoJogoAtivo?.stopRequested) { marcar(true); sinalDeVida = 0; return }
-                finalizarSeAusente()
-              } else {
+        // Windows: a fonte primária é o REGISTRO da Steam, não a varredura de
+        // processos. `HKCU\...\Apps\<appid>\Running` é escrito pela própria
+        // Steam e é específico por jogo. A varredura por ExecutablePath falhava
+        // em campo (ExecutablePath vem vazio para processos elevados), o jogo
+        // contava como fechado e o tempo nunca era creditado.
+        const rec = ultimoJogoAtivo
+        const appid = /^steam:(\d+)$/.exec(String(rec?.gameId || ""))?.[1] || ""
+        const porRegistro = appid ? isSteamAppRunning(appid) : null
+        const decidir = (gameRunning) => {
+          if (runningGameGeneration !== generation || !runningGameInterval) return
+          const steamRunning = isSteamRunning()
+          if (gameRunning) {
+            processoJogoVisto = true
+            // Marca o último instante em que o jogo existia: é isto que vira a
+            // duração da sessão, em vez de `agora - startedAt`.
+            const ativo = jogoAtivo || jogoEncerrando || ultimoJogoAtivo
+            if (ativo) {
+              ativo.ultimoSinalEm = Date.now()
+              ativo.maxSessionMs = Date.now() - ativo.startedAt
+            }
+          }
+          if (
+            !gameRunning &&
+            steamRunning &&
+            !ultimoJogoAtivo?.stopRequested &&
+            Date.now() - sessaoArmadaEm < MAX_INICIO_STEAM_MS
+          ) {
+            // Startup grace: Steam client running, game may still be starting
+            sinalDeVida = 0
+            return
+          }
+          if (gameRunning && !ultimoJogoAtivo?.stopRequested) {
+            marcar(true)
+            sinalDeVida = 0
+            return
+          }
+          finalizarSeAusente()
+        }
+        if (porRegistro === true) {
+          decidir(true)
+        } else {
+          // Sem appid (jogo fora da Steam) ou registro diz que parou: confirma
+          // pela varredura de processos antes de encerrar a sessão.
+          isSteamGameRunningAsync().then(decidir)
+        }
+      } else {
                 execFile("pgrep", ["-f", PADRAO_JOGO], (err) => {
           if (runningGameGeneration !== generation || !runningGameInterval) return
           const rodando = !err
@@ -1109,6 +1141,101 @@ const armarPollJogo = () => {
 // finalizar; Steam ainda recebe uma janela de inicialização para trocar o
 // wrapper pela aplicação real. O desarme (2 ciclos sem sinal após a confirmação)
 // é o único momento em que dá pra ter certeza que o jogo fechou mesmo.
+//
+// O crédito em si mora em creditarSessaoParcial, a MESMA função do checkpoint
+// por minuto: duas cópias da regra divergem, e foi assim que o tempo se perdeu.
+
+// Credita o tempo jogado até agora e reinicia a marca da sessão.
+//
+// Por que existe: depender só do encerramento da sessão é frágil — se a
+// detecção de "jogo fechou" falhar (processo varrido, wrapper que morre antes,
+// app fechado à força), o tempo INTEIRO da partida se perdia. Gravando a cada
+// minuto durante o jogo, o pior caso vira "perdi o último minuto".
+//
+// Recebe o record com `startedAt` e `ultimoSinalEm`, grava os segundos e move
+// `startedAt` para o último sinal, de forma que a próxima gravação comece de
+// onde parou (sem contar duas vezes).
+function creditarSessaoParcial(snap, { final = false } = {}) {
+  try {
+    if (!snap || !snap.gameId || !snap.startedAt) {
+      try {
+        require("./debug").log(
+          "playtime/ignorado",
+          `sem dados: gameId=${snap?.gameId || "-"} startedAt=${snap?.startedAt || "-"}${final ? " final" : ""}`,
+        )
+      } catch {}
+      return 0
+    }
+    const fim = Number(snap.ultimoSinalEm) || Date.now()
+    const duracaoMs = Math.max(0, Math.min(
+      fim - snap.startedAt,
+      Number(snap.maxSessionMs) || Infinity,
+    ))
+    const segundos = Math.floor(duracaoMs / 1000)
+    // Piso só no checkpoint: 1 min de partida não rende checkpoint a cada 3s.
+    const minimo = final ? 10 : 30
+    if (segundos < minimo) return 0
+
+    if (snap?.playtimeDisabled || readConfig().disable_playtime_tracking === true) return 0
+    const arquivoAtual = caminhoConta(OVERRIDES)
+    const arquivoSessao = snap.playtimeFile || arquivoAtual
+    const ov = readOverrides(arquivoSessao)[snap.gameId] || {}
+    const antesMin = Number(ov.playtime_added_minutes) || 0
+    const antesSeg = Number(ov.playtime_added_seconds) || 0
+    const total = Math.max(antesSeg, antesMin * 60) + segundos
+    setOverride(arquivoSessao, snap.gameId, {
+      playtime_added_seconds: total,
+      // Campo legado em minutos sai na migração, para não contar duas vezes.
+      playtime_added_minutes: null,
+    })
+    try {
+      require("./debug").log(
+        "playtime/credito",
+        `${snap.gameId} +${segundos}s total=${total}s (${Math.floor(total / 60)}min)${final ? " final" : ""}`,
+      )
+    } catch {}
+    // Marca o ponto de partida novo: o próximo crédito conta só o que vier.
+    snap.startedAt = fim
+    // Horas jogadas sobem pra conta (delta acumulado no servidor)
+    if (arquivoSessao === arquivoAtual) {
+      try {
+        require("./supabase/biblioteca").agendarPush()
+      } catch {}
+    }
+    if (arquivoSessao === arquivoAtual && win && !win.isDestroyed()) {
+      win.webContents.send("playtime:changed", {
+        gameId: snap.gameId,
+        minutes: Math.floor(total / 60),
+      })
+    }
+    return segundos
+  } catch {
+    return 0
+  }
+}
+
+// Um tick por minuto durante a sessão. Antes, o tempo só era gravado quando o
+// poll desarmava — e todo caminho que falhasse ali zerava a partida inteira.
+let checkpointInterval = null
+function iniciarCheckpoint(snap) {
+  pararCheckpoint()
+  checkpointInterval = setInterval(() => {
+    const atual = ultimoJogoAtivo || jogoAtivo
+    // Não exige `jogoRodando`: essa flag depende da mesma detecção que já
+    // falhou em campo. A duração em si (startedAt -> ultimoSinalEm) é quem
+    // decide se houve jogo — e `ultimoSinalEm` só avança quando o jogo é visto.
+    if (!atual || atual !== snap) return
+    creditarSessaoParcial(atual, { final: false })
+  }, 60_000)
+}
+function pararCheckpoint() {
+  if (checkpointInterval) {
+    clearInterval(checkpointInterval)
+    checkpointInterval = null
+  }
+}
+
+// é o único momento em que dá pra ter certeza que o jogo fechou mesmo.
 const finalizarSessao = () => {
   const snap = ultimoJogoAtivo
   const launch = snap?.launchSession || lancamentoAtual
@@ -1125,27 +1252,28 @@ const finalizarSessao = () => {
   // limpa esse estado sem alterar a regra de restauração de foco.
   marcar(false, true)
   const sessaoConfirmada = processoJogoVisto
+  pararCheckpoint()
+  // `processoJogoVisto` só vira true quando um tick confirma o jogo. Se o poll
+  // não pegou (jogo muito rápido, detecção falhando), a sessão existia mesmo
+  // assim: o launch registrou `startedAt`. O crédito tenta de qualquer forma e
+  // só descarta o que não tem duração real (ver o piso dentro da função).
+  const temDuracao = Number(snap?.startedAt) > 0 && (Number(snap?.ultimoSinalEm) || 0) > 0
+  const podeCreditar = sessaoConfirmada || temDuracao
   ultimoJogoAtivo = null
   jogoAtivo = null
   jogoEncerrando = null
   processoJogoVisto = false
   sessaoArmadaEm = 0
-  if (sessaoConfirmada && snap && snap.gameId && snap.startedAt) {
-    try {
-      const min = Math.round((Date.now() - snap.startedAt) / 60000)
-      if (min >= 1) {
-        const prev = Number(readOverrides(caminhoConta(OVERRIDES))[snap.gameId]?.playtime_added_minutes) || 0
-        setOverride(caminhoConta(OVERRIDES), snap.gameId, { playtime_added_minutes: prev + min })
-        // Horas jogadas sobem pra conta (delta acumulado no servidor)
-        try {
-          require("./supabase/biblioteca").agendarPush()
-        } catch {}
-        // As horas da STEAM sobem também (totais por conta, "maior vence" no
-        // servidor): assim o tempo de outras contas/máquinas entra na soma.
-        void enviarHorasDaSteam()
-        if (win && !win.isDestroyed()) win.webContents.send("library:changed")
-      }
-    } catch {}
+  if (podeCreditar && snap && snap.gameId && snap.startedAt) {
+    // Crédito final: só o que sobrou desde o último checkpoint. A função é a
+    // mesma do checkpoint, então não há duas regras para o mesmo número.
+    const segundos = creditarSessaoParcial(snap, { final: true })
+    if (segundos > 0 && (!snap.playtimeFile || snap.playtimeFile === caminhoConta(OVERRIDES))) {
+      // As horas da STEAM sobem também (totais por conta, "maior vence" no
+      // servidor): assim o tempo de outras contas/máquinas entra na soma.
+      void enviarHorasDaSteam()
+      if (win && !win.isDestroyed()) win.webContents.send("library:changed")
+    }
   }
   // Script pós-jogo configurado (se houver). Se nenhum processo chegou a
   // ser confirmado, a tentativa falhou antes de virar uma sessão de jogo.
@@ -2340,6 +2468,15 @@ function xboxLocale(cfg) {
 let _libCache = { chave: "", games: [] }
 function _libMtimeKey() {
   // library.json é um snapshot global legado na raiz; os demais são por conta.
+  // O carimbo dos .acf entra na chave: instalar/desinstalar um jogo na Steam tem
+  // de invalidar o cache da biblioteca sem reiniciar o app.
+  const carimbo = (() => {
+    try {
+      return require("./steamstore").carimboInstalados()
+    } catch {
+      return ""
+    }
+  })()
   return [LIB, caminhoConta(CUSTOM_GAMES), caminhoConta(OVERRIDES), caminhoConta(PENDING_GAMES), caminhoConta(GAME_SETTINGS), caminhoConta(OWNED_GAMES)]
     .map((p) => {
       try {
@@ -2348,6 +2485,7 @@ function _libMtimeKey() {
         return 0
       }
     })
+    .concat(carimbo)
     .join(":")
 }
 
@@ -2503,9 +2641,14 @@ function readLibrary() {
     // em background. Prefere o que o usuário já escolheu (overrides/art).
     preencherArte(games)
     // Tempo de sessão local: o renderer recebe o playtime já somado.
+    // `playtime_added_seconds` é o acumulador novo; `playtime_added_minutes` é
+    // o legado (usuário que já tinha horas) e é migrado, não somado junto.
     for (const g of games) {
-      if (g.playtime_added_minutes) {
-        g.playtime_minutes = (Number(g.playtime_minutes) || 0) + Number(g.playtime_added_minutes)
+      const seg = Number(g.playtime_added_seconds) || 0
+      const minLegado = Number(g.playtime_added_minutes) || 0
+      const minutosExtra = Math.floor(Math.max(seg, minLegado * 60) / 60)
+      if (minutosExtra > 0) {
+        g.playtime_minutes = (Number(g.playtime_minutes) || 0) + minutosExtra
       }
     }
     // Executável definido na aba Localizações torna o jogo jogável: o launch já
@@ -2523,6 +2666,33 @@ function readLibrary() {
         if (typeof g[k] === "string" && g[k].startsWith("/")) {
           g[k] = "file://" + g[k]
         }
+      }
+    }
+    // Estado de instalação vindo da PRÓPRIA Steam: varre os appmanifest dos
+    // .acf em todas as bibliotecas (qualquer SSD/pasta). Sem isto, jogo
+    // instalado pela Steam fora do Arcadia ficava `installed: false` e a página
+    // só oferecia "Baixar". O acf é a fonte da verdade: manda por cima do
+    // pending_games.json, que só conhece o que o próprio app baixou.
+    let instalados = null
+    try {
+      instalados = require("./steamstore").steamInstalledApps()
+    } catch {}
+    if (instalados && instalados.size) {
+      for (const g of games) {
+        if (!g || g.launcher !== "steam" && !String(g.id || "").startsWith("steam:")) continue
+        const appid = String(g.id).replace(/^steam:/, "").trim()
+        if (!/^\d+$/.test(appid)) continue
+        const acf = instalados.get(appid)
+        if (!acf) continue
+        // StateFlags 4 = fully installed. Bit 4 (valor 4) ausente = update
+        // pendente/validação: o jogo existe no disco mas não está pronto.
+        const pronto = (acf.state_flags & 4) !== 0 || acf.state_flags === 0
+        if (pronto) g.installed = true
+        if (!g.title || g.title === `Steam ${appid}`) {
+          if (acf.name) g.title = acf.name
+        }
+        if (acf.size_on_disk) g.size = g.size || Math.round(acf.size_on_disk / 1024 / 1024)
+        if (acf.path) g.install_path = acf.path
       }
     }
     const validGames = normalizeLibrary(games)
@@ -2726,10 +2896,12 @@ function onUnlockAchievement(payload, { silent = false } = {}) {
 
   const age = Math.floor(Date.now() / 1000) - Number(payload.unlock)
   const recent = !silent && Number(payload.unlock) > 0 && age >= 0 && age <= JANELA_TOAST_S
+  const cfg = recent ? readConfig() : {}
+  // Por padrão a Steam já avisa. A origem distingue as duas instalações do mesmo AppID.
+  const arcadiaNotifica = recent && (payload.source !== "steam" || cfg.steam_achievement_arcadia === true)
   const hasWindow = win && !win.isDestroyed()
   const inLauncher = hasWindow && focado && win.isVisible() && !win.isMinimized() && !jogoRodando && !jogoAtivo && !lancamentoAtual
-  const notice = recent ? inLauncher ? "launcher" : "native" : null
-  const cfg = recent ? readConfig() : {}
+  const notice = arcadiaNotifica ? (inLauncher ? "launcher" : "native") : null
   const percent = item.percent ?? payload.percent
   const gameTitle = recent ? readLibrary().find(game => game.id === `steam:${payload.appid}`)?.title : undefined
   const event = {
@@ -2998,6 +3170,62 @@ app.whenReady().then(() => {
     app.exit(0)
     return
   }
+  // Demonstração dos toasts de conquista, sem tocar em conquista nenhuma.
+  // Só chama showAchievementToast (a janela nativa) — não passa pelo loader,
+  // não escreve achievements.json, não fala com o servidor. Serve para ver os
+  // três variantes (unlock / raro / platina) e ajustar o visual.
+  const demoIdx = process.argv.indexOf("--toast-demo")
+  if (demoIdx !== -1) {
+    const { showAchievementToast } = require("./notify")
+    const which = process.argv[demoIdx + 1] || "all"
+    const all = [
+      {
+        appid: "demo",
+        title: "Quebra-Gelo",
+        gameTitle: "007 First Light",
+        // Ícones REAIS do 007 (appid 3768760), os mesmos que a Steam serve.
+        // Antes o demo usava uma URL de outro appid que responde 404 — o toast
+        // caía no emoji e parecia que o código estava errado.
+        icon: "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/3768760/b3332b48b48964e7ddb245b4cfe6672b33df1c68.jpg",
+        percent: 42,
+        rare: false,
+        sound: true,
+        unlock: Math.floor(Date.now() / 1000),
+      },
+      {
+        appid: "demo",
+        title: "Batido, Não Mexido",
+        gameTitle: "007 First Light",
+        icon: "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/3768760/934da489227787a7bb353fd679ab11b196c80259.jpg",
+        percent: 2.8,
+        rare: true,
+        sound: true,
+        unlock: Math.floor(Date.now() / 1000),
+      },
+      {
+        appid: "demo",
+        title: "007 First Light",
+        gameTitle: "Platina Arcadia",
+        // Ícone REAL também na platina — era o caso que caía sempre no emoji.
+        icon: "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/3768760/2e75a773161a979b0b4d92613130d8da59f06b9e.jpg",
+        percent: 0,
+        rare: false,
+        sound: true,
+        platinum: true,
+        unlock: Math.floor(Date.now() / 1000),
+      },
+    ]
+    const fila =
+      which === "all" ? all : which === "rare" ? [all[1]] : which === "platinum" ? [all[2]] : [all[0]]
+    console.log(`[toast-demo] disparando ${fila.length} toast(s): ${which}`)
+    for (const item of fila) showAchievementToast(item, { platinum: Boolean(item.platinum) })
+    // Fecha sozinho depois da fila escoar (6s cada no nativo).
+    setTimeout(() => {
+      require("./notify").closeAchievementToast()
+      app.exit(0)
+    }, 1500 + fila.length * 7000)
+    return
+  }
   // Resolve o modo antes de criar a BrowserWindow/preload. Sem isto o
   // `start_in_console_mode` só era conhecido pelo script de shell e o
   // renderer recebia o fallback desktop mesmo quando a preferência estava
@@ -3252,7 +3480,16 @@ app.whenReady().then(() => {
   })
   ipcMain.handle("saves:list", (_e, gameId) => saveSnapshots.list(gameId))
   ipcMain.handle("saves:create", (_e, payload = {}) => saveSnapshots.create(payload))
-  ipcMain.handle("saves:restore", (_e, payload = {}) => saveSnapshots.restore(payload))
+  ipcMain.handle("saves:pickTarget", async (e, gameId) => {
+    if (typeof gameId !== "string" || !gameId) return { ok: false }
+    const janela = BrowserWindow.fromWebContents(e.sender)
+    if (!janela) return { ok: false }
+    const perfil = conta()
+    const { canceled, filePaths } = await dialog.showOpenDialog(janela, { properties: ["openDirectory"] })
+    if (canceled || !filePaths[0] || conta() !== perfil || e.sender.isDestroyed()) return { ok: false }
+    return saveSnapshots.authorizeTarget(gameId, filePaths[0], e.sender, perfil)
+  })
+  ipcMain.handle("saves:restore", (e, payload = {}) => saveSnapshots.restore(payload, { owner: e.sender, account: conta() }))
   ipcMain.handle("saves:delete", (_e, payload = {}) => saveSnapshots.remove(payload))
 
   ipcMain.handle("game:launch", async (_e, payload) => {
@@ -3303,6 +3540,8 @@ app.whenReady().then(() => {
       return { ok: false, error: "Já existe um lançamento ou jogo em execução." }
     }
     const launch = {
+      playtimeFile: caminhoConta(OVERRIDES),
+      playtimeDisabled: readConfig().disable_playtime_tracking === true,
       token: launchToken,
       gameId: launchGameId,
       child: null,
@@ -3726,6 +3965,13 @@ app.whenReady().then(() => {
               : null,
             handoff: launch.handoffSpec,
             startedAt: Date.now(),
+            playtimeFile: launch.playtimeFile,
+            playtimeDisabled: launch.playtimeDisabled,
+            // Marca inicial do "jogo visto". Sem isto, se nenhum tick confirmar
+            // o jogo (detecção falhando), não haveria duração para creditar e a
+            // partida inteira se perdia. O poll sobrescreve com o instante real
+            // assim que vê o jogo vivo.
+            ultimoSinalEm: Date.now(),
             launchSession: launch,
           }
           launch.gameRecord = gameRecord
@@ -3735,6 +3981,10 @@ app.whenReady().then(() => {
           launchLifecycle.markRunning(launch.token)
           armarVigiaProcessSession(gameRecord)
           armarPollJogo()
+          // Checkpoint de tempo a cada minuto: o crédito não pode depender só
+          // da detecção de encerramento, que já falhou em campo e zerou a
+          // partida inteira.
+          iniciarCheckpoint(gameRecord)
         } else {
           // `steam://install` has no tracked game session.
           releaseLaunch(launch)
@@ -4322,7 +4572,7 @@ app.whenReady().then(() => {
         "system_theme", "notifications_enabled", "notification_volume",
         "trailer_auto", "youtube_cookies", "card_scale", "library_sidebar", "accent",
         // Captura de conquistas (B2): desligada, só o botão "Capturar agora" ingere.
-        "achievements_auto_capture", "achievement_sound",
+        "achievements_auto_capture", "achievement_sound", "steam_achievement_arcadia",
         "theme_name",
         // Acessibilidade (AccessibilityView salvar()) — estavam fora e eram descartadas.
         "content_font", "actions_font", "custom_css_path", "tiles_color", "always_titles",
@@ -4355,6 +4605,11 @@ app.whenReady().then(() => {
     }
     const idiomaAntes = readConfig().language
     const r = writeConfig(cfg, remover)
+    const sessao = ultimoJogoAtivo || jogoAtivo
+    if (r?.ok && r.config?.disable_playtime_tracking === true) {
+      if (lancamentoAtual) lancamentoAtual.playtimeDisabled = true
+      if (sessao) sessao.playtimeDisabled = true
+    }
     // SEGURANÇA: a resposta NUNCA devolve as chaves em claro (o config:get
     // já é redigido; o set devolvia o config inteiro com hubcap_api_key...).
     if (r?.config) r.config = redigirSegredos(r.config)
@@ -4634,6 +4889,15 @@ app.whenReady().then(() => {
     avisarBiblioteca(win)
     return r
   })
+  ipcMain.handle("steam:abrirNotificacoes", async () => {
+    try {
+      await shell.openExternal("steam://settings/notifications")
+      return { ok: true }
+    } catch {
+      return { ok: false }
+    }
+  })
+
   // --- Conta da Steam x conta do Arcadia (B1) + captura sob demanda (B2) ------
   // Status para a tela de configuração: qual conta Steam está logada, a qual esta
   // conta do Arcadia está vinculada, e se a captura está liberada agora.
@@ -6074,6 +6338,13 @@ app.on("window-all-closed", () => {
 // Ao sair, derruba o download ativo para não deixar o Legendary órfão (os
 // downloads são detached, então não morrem junto do app sozinhos).
 app.on("before-quit", () => {
+  // Credita a sessão em andamento ANTES de tudo. Sem isto, fechar o Arcadia com
+  // o jogo aberto perdia o tempo inteiro: o `finalizarSessao` só roda quando o
+  // poll desarma, e o poll morre junto com o processo.
+  try {
+    const snap = ultimoJogoAtivo || jogoAtivo
+    creditarSessaoParcial(snap, { final: true })
+  } catch {}
   if (minimizarTimer) {
     clearTimeout(minimizarTimer)
     minimizarTimer = null

@@ -28,8 +28,9 @@ let cw = null
 
 function armar(caminhos) {
   process.env.ARCADIA_DATA_DIR = caminhos.dados
-  process.env.APPDATA = path.join(caminhos.raiz, "home", "AppData", "Roaming")
+  process.env.APPDATA = path.join(caminhos.prefixo, "drive_c", "users", "steamuser", "AppData", "Roaming")
   process.env.STEAM_DIR = caminhos.steam
+  require("../electron/steam-path").candidatosSteam = () => [process.env.STEAM_DIR]
   process.env.HOME = caminhos.raiz
   fs.mkdirSync(process.env.APPDATA, { recursive: true })
 }

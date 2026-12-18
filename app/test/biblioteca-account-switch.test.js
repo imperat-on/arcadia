@@ -64,3 +64,22 @@ test("pull descarta resposta antiga e não cria jogos na conta nova", async () =
   assert.deepEqual(JSON.parse(fs.readFileSync(aliceCustom, "utf8")), [])
   assert.equal(fs.existsSync(arquivo("bob", "custom_games.json")), false)
 })
+
+test("pull descarta horas Steam quando a conta muda durante a segunda consulta", async () => {
+  conta.definirConta("alice")
+  const bobState = arquivo("bob", "sync_state.json")
+  const original = { steamPlaytime: [{ appid: "50", minutes: 3 }] }
+  fs.writeFileSync(bobState, JSON.stringify(original))
+  conta.definirConta("alice")
+  const client = getClient()
+  client.auth.getUser = async () => ({ data: { user: { id: "alice-id" } }, error: null })
+  client.rpc = async (fn) => {
+    if (fn === "pull_library") return { data: [], error: null }
+    assert.equal(fn, "pull_steam_playtime")
+    conta.definirConta("bob")
+    return { data: [{ appid: "60", minutes: 37 }], error: null }
+  }
+
+  assert.equal(await biblioteca.pull(), false)
+  assert.deepEqual(JSON.parse(fs.readFileSync(bobState, "utf8")), original)
+})

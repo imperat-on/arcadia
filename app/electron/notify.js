@@ -18,12 +18,19 @@ const HEADING_MAP = {
 
 // Idioma vem do config.json (campo `language`); sem ele, default pt-BR.
 function headingTraduzido() {
+  // Cache: o toast chamava isto a cada conquista, com readFileSync no main
+  // process. O config.json só muda quando o usuário troca o idioma, então um
+  // TTL curto basta e evita I/O síncrono no caminho de unlock.
+  if (cacheHeading.valor && Date.now() - cacheHeading.quando < 30000) return cacheHeading.valor
+  let valor
   try {
     const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf-8"))
-    return Object.hasOwn(HEADING_MAP, cfg.language) ? HEADING_MAP[cfg.language] : HEADING_MAP["pt-BR"]
+    valor = Object.hasOwn(HEADING_MAP, cfg.language) ? HEADING_MAP[cfg.language] : HEADING_MAP["pt-BR"]
   } catch {
-    return HEADING_MAP["pt-BR"]
+    valor = HEADING_MAP["pt-BR"]
   }
+  cacheHeading = { quando: Date.now(), valor }
+  return valor
 }
 
 // Mesmo padrão do main.js para a janela principal: o app sempre roda a
@@ -32,12 +39,14 @@ function headingTraduzido() {
 const NOTIFY_HTML = path.join(__dirname, "..", "dist", "notify.html")
 
 // Default toast size (will be scaled based on screen resolution)
-const DEFAULT_TOAST_W = 360
-const DEFAULT_TOAST_H = 96
+const DEFAULT_TOAST_W = 380
+const DEFAULT_TOAST_H = 104
 const DEFAULT_MARGIN = 16
 
 let toastWin = null
 const fila = []
+// Cache do heading traduzido (ver headingTraduzido).
+let cacheHeading = { quando: 0, valor: null }
 
 function showAchievementToast(payload, { platinum = false } = {}) {
   // Limite de segurança: rajada de conquistas com o toast travado (loadFile
@@ -86,10 +95,11 @@ function processarFila() {
   toastWin.setIgnoreMouseEvents(true)
   toastWin.once("ready-to-show", () => toastWin?.showInactive())
   // Timeout de segurança: se o loadFile falhar, o 'closed' nunca dispara e a
-  // fila ficaria presa — destrói e segue para o próximo da fila.
+  // fila ficaria presa — destrói e segue para o próximo da fila. Precisa caber
+  // a exibição mais longa (platina: 7,5s + 0,28s de fade) sem cortá-la.
   const seguro = setTimeout(() => {
     if (toastWin && !toastWin.isDestroyed()) toastWin.destroy()
-  }, 8000)
+  }, 12000)
   toastWin.on("closed", () => {
     clearTimeout(seguro)
     toastWin = null
@@ -104,6 +114,10 @@ function processarFila() {
       icon: String(payload.icon || ""),
       heading: headingTraduzido()[isPlatinum ? 2 : payload.rare ? 1 : 0],
       variant: isPlatinum ? "platinum" : payload.rare ? "rare" : "unlock",
+      // Raridade em número: o toast do launcher já recebe `percent`, o nativo
+      // não recebia nada. `rare` continua mandando na cor; o percent vira a
+      // linha de contexto ("2,8% dos jogadores têm esta").
+      percent: typeof payload.percent === "number" && payload.percent > 0 ? String(payload.percent) : "",
       sound: payload.sound === false ? "off" : isPlatinum ? "platinum" : "unlock",
       reducedMotion: payload.reducedMotion ? "1" : "0",
     },

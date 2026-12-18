@@ -351,6 +351,7 @@ export interface AppConfig {
   auto_add_to_steam?: boolean
   disable_playtime_tracking?: boolean
   achievement_sound?: boolean
+  steam_achievement_arcadia?: boolean
   discord_rich_presence?: boolean
   discord_client_id?: string
   library_featured_column?: "disabled" | "recent" | "favorites" | "most-played"
@@ -1133,6 +1134,7 @@ declare global {
         error?: string
         snapshot?: SaveSnapshot
       }>
+      savesPickTarget: (gameId: string) => Promise<{ ok: boolean; path?: string }>
       savesRestore: (payload: {
         gameId: string
         snapshotId: string
@@ -1266,6 +1268,7 @@ declare global {
       }>
       /** Captura sob demanda: libera uma passada da vigia e aplica já. */
       steamCapturarAgora: () => Promise<{ ok: boolean; motivo?: string }>
+      steamAbrirNotificacoes: () => Promise<{ ok: boolean }>
       /** Minutos que a conta mostra na Steam para este appid (0 se não houver). */
       steamHorasDoJogo: (
         appid: string,
@@ -1419,6 +1422,8 @@ declare global {
       }) => void) => () => void
       /** Biblioteca mudou no disco (download concluído, desinstalação). */
       onLibraryChanged: (cb: () => void) => () => void
+      /** Tempo de jogo gravado ao encerrar uma sessão (total do jogo, em minutos). */
+      onPlaytimeChanged: (cb: (data: { gameId: string; minutes: number }) => void) => () => void
       /** Falha no lançamento do jogo (main process → renderer). */
       onLaunchError: (cb: (payload: { gameId?: string; error: string }) => void) => () => void
       /** Avisos do lançamento (ex.: wrapper não instalado). */

@@ -69,6 +69,23 @@ test("push envia minutos de jogo retrô ao RPC e atualiza o watermark da conta",
   assert.equal(state.playtimePush[ID], 37, "watermark de minutos deve ficar salvo na conta")
 })
 
+test("push envia segundos como minutos inteiros sem contar duas vezes o formato legado", async () => {
+  escreverConta("retro-play-seconds", { minutos: 36 })
+  fs.writeFileSync(arquivo("overrides.json"), JSON.stringify({
+    [ID]: { playtime_added_seconds: 2227, playtime_added_minutes: 36 },
+  }))
+  const client = autenticar("retro-play-seconds")
+  const envios = []
+  client.rpc = async (fn, args) => {
+    if (fn === "push_library") envios.push(...args.p_playtime)
+    return { data: [], error: null }
+  }
+
+  await biblioteca.push()
+  await biblioteca.push()
+  assert.deepEqual(envios, [{ appid: ID, minutes: 37 }])
+})
+
 test("pull aplica minutos retrô vindos do servidor no override da conta", async () => {
   escreverConta("retro-play-pull", { watermark: false })
   fs.writeFileSync(arquivo("overrides.json"), JSON.stringify({ [ID]: { cover: "/home/pc-a/.local/share/arcadia/art/bully.png" } }))
@@ -87,7 +104,7 @@ test("pull aplica minutos retrô vindos do servidor no override da conta", async
 
   assert.equal(mudou, true)
   const overrides = JSON.parse(fs.readFileSync(arquivo("overrides.json"), "utf8"))
-  assert.equal(overrides[ID].playtime_added_minutes, 52, "horas retrô devem ser aplicadas localmente")
+  assert.equal(overrides[ID].playtime_added_seconds, 52 * 60, "horas retrô devem ser aplicadas localmente")
   assert.equal(overrides[ID].cover, COVER, "override local deve ser substituído pela URL portátil")
   const custom = JSON.parse(fs.readFileSync(arquivo("custom_games.json"), "utf8"))
   assert.equal(custom[0].icon, COVER, "a capa canônica deve ser usada como ícone retrô em todas as máquinas")
@@ -96,7 +113,8 @@ test("pull aplica minutos retrô vindos do servidor no override da conta", async
 })
 
 test("pull reenvia minutos locais quando o servidor perdeu o total retrô", async () => {
-  escreverConta("retro-play-repair", { minutos: 112 })
+  escreverConta("retro-play-repair")
+  fs.writeFileSync(arquivo("overrides.json"), JSON.stringify({ [ID]: { playtime_added_seconds: 112 * 60 + 45 } }))
   const client = autenticar("retro-play-repair")
   let recebido = null
   client.rpc = async (fn, args) => {
@@ -124,4 +142,6 @@ test("pull reenvia minutos locais quando o servidor perdeu o total retrô", asyn
   assert.deepEqual(recebido?.p_playtime, [{ appid: ID, minutes: 112 }], "o total local deve ser reenviado ao servidor")
   const finalState = JSON.parse(fs.readFileSync(arquivo("sync_state.json"), "utf8"))
   assert.equal(finalState.playtimePush[ID], 112, "o watermark deve continuar representando o total local")
+  const overrides = JSON.parse(fs.readFileSync(arquivo("overrides.json"), "utf8"))
+  assert.equal(overrides[ID].playtime_added_seconds, 112 * 60 + 45)
 })

@@ -294,6 +294,17 @@ export function DesktopLauncher() {
     return () => offDl?.()
   }, [])
 
+  // A biblioteca se atualiza sozinha: o main já avisa quando algo muda (tempo
+  // de jogo creditado, download concluído, instalação detectada). Sem este
+  // ouvinte a lista ficava velha até o usuário clicar em "Atualizar biblioteca"
+  // — botão que não existe mais justamente porque este evento o substitui.
+  useEffect(() => {
+    const off = window.launcherAPI?.onLibraryChanged?.(() => {
+      void gameActions.refresh()
+    })
+    return off
+  }, [gameActions.refresh])
+
   useEffect(() => {
     if (typeof cfg.library_sidebar === "boolean") setLibrarySidebar(cfg.library_sidebar)
   }, [cfg.library_sidebar])
@@ -337,7 +348,7 @@ export function DesktopLauncher() {
           setContaAberta(true)
           setAposLogout(true)
         }}
-        onRefresh={() => { void gameActions.refresh() }}
+
         games={games}
         librarySidebar={librarySidebar}
         onToggleLibrarySidebar={toggleLibrarySidebar}
@@ -401,8 +412,10 @@ export function DesktopLauncher() {
             )}
             {view === "biblioteca" && jogoPagina && !String(jogoPagina.id).startsWith("steam:") && !(jogoPagina.launcher === "retro" || jogoPagina.retro === true || String(jogoPagina.id).startsWith("retro:")) && (
               <GamePage
+                key={jogoPagina.id}
                 embedded
                 game={jogoPagina}
+                playtimeDisabled={cfg.disable_playtime_tracking === true}
                 onClose={() => setJogoPagina(null)}
                 onJogar={() => {
                   // Fica na página do jogo ao lançar (não volta pra Library).

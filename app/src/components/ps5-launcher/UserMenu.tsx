@@ -10,7 +10,7 @@ interface UserMenuProps {
   onClose: () => void
   onOpenProfile: () => void
   onOpenAbout: () => void
-  onRefresh: () => void
+
   showHidden: boolean
   onToggleShowHidden: () => void
   profile?: Profile
@@ -21,7 +21,7 @@ export function UserMenu({
   onClose,
   onOpenProfile,
   onOpenAbout,
-  onRefresh,
+
   showHidden,
   onToggleShowHidden,
   profile,
@@ -97,7 +97,7 @@ export function UserMenu({
 
       {item(t("profile.meu_perfil"), onOpenProfile)}
       {item(t("about.titulo"), onOpenAbout)}
-      {item(t("profile.atualizar_biblioteca"), onRefresh)}
+
       {item(t("profile.mostrar_ocultos"), onToggleShowHidden, {
         hint: showHidden ? t("common.ligado") : t("common.desligado"),
       })}

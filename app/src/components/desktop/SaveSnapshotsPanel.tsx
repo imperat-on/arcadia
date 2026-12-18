@@ -69,7 +69,9 @@ export function SaveSnapshotsPanel({ game }: { game: Game }) {
   }, [game.id])
 
   const escolherPasta = async (tipo: "origem" | "destino") => {
-    const result = await window.launcherAPI?.pickFolder?.()
+    const result = tipo === "destino"
+      ? await window.launcherAPI?.savesPickTarget?.(game.id)
+      : await window.launcherAPI?.pickFolder?.()
     if (!result?.ok || !result.path) return
     if (tipo === "origem") setSourceDir(result.path)
     else setTargetDir(result.path)

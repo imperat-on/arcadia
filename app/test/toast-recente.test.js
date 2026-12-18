@@ -28,7 +28,8 @@ test("toast de conquista só dispara para desbloqueio recente", () => {
     /const recent = !silent && Number\(payload.unlock\) > 0 && age >= 0 && age <= JANELA_TOAST_S/,
     "a decisão olha a idade do desbloqueio",
   )
-  assert.match(bloco, /const notice = recent \? .* : null/)
+  assert.match(bloco, /const arcadiaNotifica = recent && /)
+  assert.match(bloco, /const notice = arcadiaNotifica \? .* : null/)
   assert.match(bloco, /if \(notice === "native"\) showAchievementToast/)
   const renderer = fs.readFileSync(path.join(__dirname, "../src/components/desktop/AchievementToast.tsx"), "utf8")
   assert.match(renderer, /if \(payload.notice !== "launcher"\) return/)

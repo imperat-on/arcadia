@@ -70,6 +70,7 @@ process.env.HOME = raiz
 fs.mkdirSync(process.env.ARCADIA_DATA_DIR, { recursive: true })
 
 const caminhoConta = (nome) => path.join(process.env.ARCADIA_DATA_DIR, "contas", "zes", nome)
+require("../electron/steam-path").candidatosSteam = () => [steamDir]
 const sa = require("../electron/steam-account")
 
 function configCom(autoLigado) {

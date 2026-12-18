@@ -108,8 +108,12 @@ function rodarCaso() {
   process.env.ARCADIA_DATA_DIR = dados
   process.env.HOME = raiz
   process.env.STEAM_DIR = steam
-  process.env.APPDATA = path.join(raiz, "home", "AppData", "Roaming")
-  fs.mkdirSync(process.env.APPDATA, { recursive: true })
+  process.env.APPDATA = appdata
+  process.env.LOCALAPPDATA = local
+  process.env.PUBLIC = path.dirname(publicDocs)
+  process.env.PROGRAMDATA = programData
+  if (process.platform === "win32") process.env.USERPROFILE = u
+  require(path.join(RAIZ_APP, "electron", "steam-path")).candidatosSteam = () => [steam]
 
   const T = 1700000000
   const hexLE = (n) => {
@@ -233,7 +237,11 @@ function rodarCaso() {
     upc: {
       provider: "upc",
       arquivo: path.join(appdata, "Goldberg UplayEmu Saves", "777", "achievements.json"),
-      conteudo: JSON.stringify({ 1: { displayName: "Primeiros passos", earned: 1, earned_time: T } }),
+      // Inclui o catálogo completo para exigir captura local antes do primeiro pull.
+      conteudo: JSON.stringify({
+        1: { displayName: "Primeiros passos", earned: 1, earned_time: T },
+        2: { displayName: "Com molho extra", earned: 0, earned_time: 0 },
+      }),
     },
   }
 

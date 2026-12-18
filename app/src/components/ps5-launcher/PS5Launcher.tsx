@@ -1023,6 +1023,17 @@ export function PS5Launcher() {
     setTimeout(() => setToast((current) => ({ ...current, visible: false })), 2500)
   }, [refreshLibrary, t])
 
+  // A lista se atualiza sozinha quando a biblioteca muda (tempo de jogo
+  // creditado, download concluído, instalação detectada). Sem isto o usuário
+  // dependia do item "Atualizar biblioteca" do menu de perfil, que saiu.
+  // Sem toast de propósito: aviso automático não precisa anunciar a si mesmo.
+  useEffect(() => {
+    const off = window.launcherAPI?.onLibraryChanged?.(() => {
+      void refreshLibrary()
+    })
+    return off
+  }, [refreshLibrary])
+
   // Keyboard / gamepad navigation
   useEffect(() => {
     let lastNav = 0
@@ -1338,7 +1349,7 @@ export function PS5Launcher() {
       activeTab={activeTab}
       onTab={setActiveTab}
       onOpenDownloads={() => setShowDownloads(true)}
-      onRefresh={_refresh_library}
+
       onOpenProfile={() => setShowProfile(true)}
       onOpenAbout={() => setAboutOpen(true)}
       menuOpen={menuOpen}

@@ -15,7 +15,7 @@ const path = require("node:path")
 const { execFileSync, spawnSync } = require("node:child_process")
 
 const APP = path.resolve(__dirname, "..")
-const ler = (...p) => fs.readFileSync(path.join(APP, ...p), "utf8")
+const ler = (...p) => fs.readFileSync(path.join(APP, ...p), "utf8").replace(/\r\n/g, "\n")
 
 const launcher = require("../electron/gamepad-launch.js")
 const cfg = require("../src/components/controllerConfig.ts")
@@ -86,10 +86,8 @@ test("o wrapper sai do asar: o python é processo externo e não lê dentro do p
   const pkg = JSON.parse(ler("package.json"))
   assert.deepEqual(pkg.build.asarUnpack, ["electron/scripts/**"])
 
-  assert.equal(
-    launcher.caminhoDesempacotado("/opt/app/resources/app.asar/electron/scripts/gamepad-xinput.py"),
-    "/opt/app/resources/app.asar.unpacked/electron/scripts/gamepad-xinput.py",
-  )
+  const fixture = ["opt", "app", "resources", "app.asar", "electron", "scripts", "gamepad-xinput.py"].join(path.sep)
+  assert.equal(launcher.caminhoDesempacotado(fixture), fixture.replace("app.asar", "app.asar.unpacked"))
 
   const fonte = ler("electron", "gamepad-launch.js")
   assert.match(fonte, /const wrapper = caminhoWrapper\(\)/)

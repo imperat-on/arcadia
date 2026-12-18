@@ -50,7 +50,7 @@ function injetar(appid) {
   fs.writeFileSync(path.join(stplug, `${appid}.lua`), "addappid(999)\n")
 }
 
-test("removeFromSteam limpa a injeção: status.adicionados esvazia", async () => {
+test("removeFromSteam limpa a injeção: status.adicionados esvazia", { skip: process.platform !== "linux" && "SLSsteam é exclusiva do Linux" }, async () => {
   injetar("12345")
   assert.ok(steamstore.appidsInjetados().has("12345"), "pré-condição: appid injetado")
 
