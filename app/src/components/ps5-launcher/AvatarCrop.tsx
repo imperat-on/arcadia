@@ -132,8 +132,8 @@ export function AvatarCrop({ src, onConfirm, onCancel, t }: AvatarCropProps) {
     }, MIME)
   }
 
-  const sx = crop.size ? (crop.x / img?.naturalWidth) * 100 : 0
-  const sy = crop.size ? (crop.y / img?.naturalHeight) * 100 : 0
+  const sx = crop.size && img ? (crop.x / img.naturalWidth) * 100 : 0
+  const sy = crop.size && img ? (crop.y / img.naturalHeight) * 100 : 0
   const ss = crop.size && img ? (crop.size / img.naturalWidth) * 100 : 0
 
   return (

@@ -116,3 +116,26 @@ test("sources monta o indice e busca o jogo completo pelo catalogo", async () =>
   assert.equal(completo.ok, true)
   assert.deepEqual(completo.game.uris, ["magnet:?xt=urn:btih:teste"])
 })
+
+test("fichas publicas omitem credenciais e rotas privadas preservam sessao", async () => {
+  const client = require("../electron/supabase/client").getClient()
+  const original = client._authHeaders
+  client._authHeaders = () => ({ authorization: "Bearer fixture-private", apikey: "fixture-key" })
+  let expectedPublic = true
+  global.fetch = async (_url, opts) => {
+    assert.equal(opts.headers.authorization, expectedPublic ? undefined : "Bearer fixture-private")
+    assert.equal(opts.headers.apikey, expectedPublic ? undefined : "fixture-key")
+    return { ok: true, status: 200, json: async () => ({ ok: true, data: {} }) }
+  }
+  try {
+    for (const type of ["sysinfo", "stats", "meta", "hltb"]) {
+      assert.equal((await catalogGet(`/catalog/v1/${type}/730`)).error, null)
+    }
+    expectedPublic = false
+    for (const route of ["/catalog/v1/popular", "/catalog/v1/sysinfo/730/private", "/catalog/v1/retro/offers/private"]) {
+      assert.equal((await catalogGet(route, { noMirror: true })).error, null)
+    }
+  } finally {
+    client._authHeaders = original
+  }
+})

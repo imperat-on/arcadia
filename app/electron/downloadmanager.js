@@ -85,6 +85,9 @@ function persist() {
         error,
         installPath,
         installDir,
+        started,
+        ownsInstallDir,
+        existingInstallDirs,
         engine,
         installdir,
         depots,
@@ -111,6 +114,9 @@ function persist() {
         error,
         installPath,
         installDir,
+        started,
+        ownsInstallDir,
+        existingInstallDirs,
         engine,
         installdir,
         depots,
@@ -187,13 +193,22 @@ function update(appid, patch) {
 }
 
 function next() {
-  if (activeChild) return
+  if (activeChild || queue.some((item) => item.status === "downloading")) return
   const it = nextQueued(queue)
   if (!it) {
     persist()
     emit(true)
     return
   }
+  if (!it.started) {
+    it.started = true
+    if (it.engine === "steam") it.ownsInstallDir = Boolean(it.installDir && !fs.existsSync(it.installDir))
+    else {
+      try { it.existingInstallDirs = fs.readdirSync(it.installPath || GAMES_DIR).map((name) => path.resolve(it.installPath || GAMES_DIR, name)) }
+      catch { it.existingInstallDirs = [] }
+    }
+  }
+  const preparation = it.preparation = (it.preparation || 0) + 1
   it.status = "downloading"
   it.error = ""
   it.integrity = {
@@ -229,6 +244,7 @@ function next() {
       ? ss
           .getManifest(appidLimpo)
           .then((m) => {
+            if (it.preparation !== preparation) return
             if (m.ok && m.depots?.length) {
               it.depots = m.depots
               if (m.token) it.token = m.token
@@ -239,7 +255,7 @@ function next() {
     comDepots.then(() => {
       // O usuário pode cancelar/pausar enquanto o manifesto é consultado.
       // Não ressuscitar um processo depois que o item saiu da fila.
-      if (!queue.includes(it) || it.status !== "downloading") return
+      if (!queue.includes(it) || it.status !== "downloading" || it.preparation !== preparation) return
       Promise.resolve()
         // prepareDownload é síncrono hoje, mas manter a fronteira Promise
         // permite que uma versão futura faça I/O sem quebrar a fila.
@@ -252,7 +268,7 @@ function next() {
           }),
         )
         .then((prep) => {
-          if (!queue.includes(it) || it.status !== "downloading") return
+          if (!queue.includes(it) || it.status !== "downloading" || it.preparation !== preparation) return
           if (!prep.ok) return finish(it, "error", prep.error || "falha ao preparar o download")
           // Um processo por depot, em sequência (estilo Acella). A fila fica no
           // item em memória; comandos externos nunca são persistidos em JSON.
@@ -268,7 +284,7 @@ function next() {
           persist()
           iniciarFilho(it, prep.cmds[0].cmd, prep.cmds[0].args, { phase: "depot" })
         })
-        .catch((e) => finish(it, "error", String(e)))
+        .catch((e) => { if (queue.includes(it) && it.status === "downloading" && it.preparation === preparation) finish(it, "error", String(e)) })
     })
     return
   }
@@ -357,7 +373,10 @@ function iniciarFilho(it, cmd, args, { phase = "download" } = {}) {
     const s = RE_SPEED.exec(text)
     if (s) update(it.appid, { speed: parseFloat(s[1]) })
     const ip = RE_INSTALL_PATH.exec(text)
-    if (ip && !it.installDir) update(it.appid, { installDir: ip[1].trim() })
+    if (ip && !it.installDir) {
+      const installDir = path.resolve(ip[1].trim())
+      update(it.appid, { installDir, ownsInstallDir: Array.isArray(it.existingInstallDirs) && !it.existingInstallDirs.some((directory) => installDir === directory || installDir.startsWith(directory + path.sep)) })
+    }
     // DepotDownloader: progresso genérico em % (pega o maior visto).
     if (it.engine === "steam") {
       const g = /(\d{1,3}(?:\.\d+)?)%/.exec(text)
@@ -706,7 +725,7 @@ function descartar(appid) {
 function pause(appid) {
   const it = queue.find((q) => q.appid === appid)
   if (!it) return
-  if (it.status === "downloading" && activeChild) {
+  if (it.status === "downloading" && activeChild && it.pid === activeChild.pid) {
     if (process.platform === "win32") {
       // SIGSTOP/SIGCONT not available on Windows — kill and re-queue
       signalGroup(activeChild, "SIGKILL")
@@ -715,15 +734,16 @@ function pause(appid) {
     }
     signalGroup(activeChild, "SIGSTOP") // para o grupo inteiro, não só o pai
     update(appid, { status: "paused", speed: 0 })
-  } else if (it.status === "queued") {
+  } else if (it.status === "queued" || (it.status === "downloading" && !it.pid)) {
     update(appid, { status: "paused" })
+    next()
   }
 }
 
 function resume(appid) {
   const it = queue.find((q) => q.appid === appid)
   if (!it || it.status !== "paused") return
-  if (activeChild && it.pid) {
+  if (activeChild && it.pid === activeChild.pid) {
     signalGroup(activeChild, "SIGCONT") // retoma o grupo inteiro
     update(appid, { status: "downloading" })
     return
@@ -747,17 +767,21 @@ function dlog(msg) {
 // enquanto os workers ainda escrevem nela.
 function waitExit(child, ms = 5000) {
   return new Promise((res) => {
-    if (!child || child.exitCode !== null || child.signalCode) return res()
+    if (!child || child.exitCode !== null || child.signalCode) return res(true)
     let done = false
-    const fin = () => {
+    const finish = (exited) => {
       if (!done) {
         done = true
-        res()
+        clearTimeout(timer)
+        child.removeListener("close", fin)
+        child.removeListener("exit", fin)
+        res(exited)
       }
     }
+    const fin = () => finish(true)
+    const timer = setTimeout(() => finish(false), ms)
     child.once("close", fin)
     child.once("exit", fin)
-    setTimeout(fin, ms)
   })
 }
 
@@ -768,7 +792,7 @@ async function cancel(appid) {
   // Download ativo (baixando OU pausado via SIGSTOP): mata o GRUPO de processos
   // — o pai Legendary E os workers do multiprocessing. Sem atingir o grupo, os
   // workers ficavam órfãos baixando (e reescrevendo a pasta após o rmSync).
-  if (activeChild && (it.status === "downloading" || it.status === "paused")) {
+  if (activeChild && it.pid === activeChild.pid && (it.status === "downloading" || it.status === "paused")) {
     const child = activeChild
     // Tira da fila e avisa a tela ANTES de esperar o processo morrer. O
     // update() abaixo passava pelo throttle do emit e podia não sair, e o
@@ -780,62 +804,53 @@ async function cancel(appid) {
     emit(true)
     signalGroup(child, "SIGCONT") // destrava se estava pausado (senão ignora KILL)
     signalGroup(child, "SIGKILL")
-    await waitExit(child) // só apaga os arquivos quando os workers já morreram
+    if (!await waitExit(child)) {
+      dlog("cancel: processo ainda ativo, arquivos parciais preservados")
+      return
+    }
   }
+  it.status = "canceled"
   queue = queue.filter((q) => q.appid !== appid)
   persist()
   emit(true)
 
-  // Cancelar = começar do zero. O Legendary registra o jogo em installed.json
-  // ANTES do download terminar — enquanto o registro existir, reinstalar
-  // RESUME dos parciais (mesmo apagando a pasta). Por isso o passo principal
-  // é o `legendary uninstall`, que remove o registro E os arquivos.
-  if (it.appName && it.engine !== "steam") {
+  // A tarefa só pode remover sua pasta nova, dentro do destino autorizado.
+  const base = path.resolve(it.installPath || GAMES_DIR)
+  let ownedTarget = ""
+  if (it.started && it.ownsInstallDir === true && it.installDir) {
+    try {
+      const target = path.resolve(it.installDir)
+      const realBase = fs.realpathSync(base)
+      const realTarget = fs.realpathSync(target)
+      const relative = path.relative(realBase, realTarget)
+      if (relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) && !fs.lstatSync(target).isSymbolicLink()) ownedTarget = target
+    } catch {}
+  }
+  if (ownedTarget && it.appName && it.engine !== "steam") {
     await new Promise((res) => {
-      const u = spawn(BIN, ["uninstall", "-y", it.appName], { stdio: ["ignore", "pipe", "pipe"] })
+      let u
+      try { u = spawn(BIN, ["uninstall", "-y", it.appName], { stdio: ["ignore", "pipe", "pipe"] }) }
+      catch (error) { dlog(`cancel: uninstall erro ${error}`); return res() }
       let out = ""
       u.stdout.on("data", (d) => (out += d))
       u.stderr.on("data", (d) => (out += d))
+      const timeout = setTimeout(res, 120000)
+      timeout.unref?.()
       u.on("close", (code) => {
-        dlog(
-          `cancel: legendary uninstall ${it.appName} exit=${code} out=${out.trim().slice(0, 300)}`,
-        )
+        clearTimeout(timeout)
+        dlog(`cancel: legendary uninstall ${it.appName} exit=${code} out=${out.trim().slice(0, 300)}`)
         res()
       })
-      u.on("error", (e) => {
-        dlog(`cancel: uninstall erro ${e}`)
+      u.on("error", (error) => {
+        clearTimeout(timeout)
+        dlog(`cancel: uninstall erro ${error}`)
         res()
       })
-      setTimeout(res, 120000)
     })
   }
-
-  // Fallback: varre o installPath atrás de <título> ou <título><4-8 alnum>
-  // (o Legendary pode nomear a pasta com sufixo aleatório, ex.
-  // "ViewfinderXGGk9"). Segurança: só apaga subpastas do installPath da fila
-  // ou do GAMES_DIR.
-  const base = it.installPath || GAMES_DIR
-  const baseOk = base.startsWith(GAMES_DIR) || fs.existsSync(base)
-  const slug = String(it.title || "").replace(/[^A-Za-z0-9]/g, "")
-  const re = slug ? new RegExp(`^${slug}([A-Za-z0-9]{4,8})?$`) : null
-  const candidatos = [it.installDir].filter(Boolean)
-  try {
-    for (const d of fs.readdirSync(base, { withFileTypes: true })) {
-      if (d.isDirectory() && re && re.test(d.name)) candidatos.push(path.join(base, d.name))
-    }
-  } catch {}
-  for (const alvo of new Set(candidatos)) {
-    const dentro =
-      alvo.startsWith(base.endsWith(path.sep) ? base : base + path.sep) ||
-      alvo.startsWith(GAMES_DIR + path.sep)
-    if (baseOk && alvo && alvo !== "/" && dentro && fs.existsSync(alvo)) {
-      try {
-        fs.rmSync(alvo, { recursive: true, force: true })
-        dlog(`cancel: pasta apagada ${alvo}`)
-      } catch (e) {
-        dlog(`cancel: falha ao apagar ${alvo}: ${e}`)
-      }
-    }
+  if (ownedTarget && fs.existsSync(ownedTarget)) {
+    try { fs.rmSync(ownedTarget, { recursive: true, force: true }); dlog(`cancel: pasta apagada ${ownedTarget}`) }
+    catch (error) { dlog(`cancel: falha ao apagar ${ownedTarget}: ${error}`) }
   }
   // Cancelar um item QUEUED não passa pelo handler de close, que é quem
   // normalmente chama next() — sem isto o próximo da fila ficava parado.

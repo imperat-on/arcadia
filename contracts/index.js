@@ -80,10 +80,23 @@ function safeAccountStatus(result) {
   if (!result || typeof result !== "object" || Array.isArray(result)) {
     return { session: null, error: "resposta_invalida" }
   }
-  return {
+  const safe = {
     session: safeAccountSession(result.session),
     error: result.error == null ? null : String(result.error),
   }
+  if (result.profile && typeof result.profile === "object" && !Array.isArray(result.profile)) {
+    const profile = {}
+    for (const field of ["username", "avatar_url", "display_name", "summary", "country", "city", "background_url", "banner_url"]) {
+      const value = result.profile[field]
+      if (value === null) profile[field] = null
+      else if (typeof value === "string" && value.length <= 32_768) profile[field] = value
+    }
+    if (Array.isArray(result.profile.showcase) && result.profile.showcase.length <= 100 && result.profile.showcase.every((value) => typeof value === "string" && value.length <= 1024)) {
+      profile.showcase = [...result.profile.showcase]
+    }
+    if ("username" in profile && "avatar_url" in profile) safe.profile = profile
+  }
+  return safe
 }
 
 function safeAccountEvent(event, session) {
@@ -94,6 +107,16 @@ function safeAccountEvent(event, session) {
 }
 
 /** Contrato reduzido usado por push_library/pull_library. */
+function portableArtwork(value) {
+  if (typeof value !== "string" || value.length > 2048) return null
+  try {
+    const url = new URL(value.trim())
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : null
+  } catch {
+    return null
+  }
+}
+
 function normalizeLibrarySyncItem(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
   const appid = text(value.appid, MAX_ID_LENGTH)
@@ -104,7 +127,11 @@ function normalizeLibrarySyncItem(value) {
     title: text(value.title, MAX_TITLE_LENGTH) || appid,
     platform: value.platform === "emulator" ? "emulator" : value.platform === "linux" ? "linux" : "windows",
   }
-  for (const key of ["cover", "hero", "logo", "icon", "description", "systemId", "developer", "publisher"]) {
+  for (const key of ["cover", "hero", "icon"]) {
+    const artwork = portableArtwork(value[key])
+    if (artwork) result[key] = artwork
+  }
+  for (const key of ["logo", "description", "systemId", "developer", "publisher"]) {
     const item = text(value[key], key === "description" ? 10000 : 2000)
     if (item) result[key] = item
   }

@@ -17,29 +17,36 @@ test("a checagem assíncrona resolve com boolean de verdade", async () => {
   assert.equal(typeof r, "boolean", "resolve boolean, não undefined")
 })
 
-test("a checagem assíncrona não bloqueia o event loop", async () => {
-  // Sem cache: a primeira chamada real spawna o PowerShell.
-  pt.__resetSteamGameCache?.()
-  let ticks = 0
-  const iv = setInterval(() => ticks++, 10)
-  await pt.isSteamGameRunningAsync()
-  clearInterval(iv)
-  assert.ok(
-    ticks > 3,
-    `event loop girou durante a leitura (ticks=${ticks}); se for 0, a chamada bloqueou`,
-  )
-})
-
-test("chamadas dentro da janela de cache não spawnam de novo", async () => {
-  pt.__resetSteamGameCache?.()
-  const t = Date.now()
-  await pt.isSteamGameRunningAsync()
-  const primeira = Date.now() - t
-  const t2 = Date.now()
-  await pt.isSteamGameRunningAsync()
-  const segunda = Date.now() - t2
-  // Em cache é praticamente instantâneo; a primeira paga o custo do processo.
-  assert.ok(segunda < Math.max(50, primeira / 2), `cache deveria evitar o spawn (${segunda}ms vs ${primeira}ms)`)
+test("a consulta Windows permite outros eventos, compartilha requisições e usa cache", async () => {
+  const fs = require("node:fs")
+  const vm = require("node:vm")
+  const { EventEmitter } = require("node:events")
+  let finish
+  let spawns = 0
+  const context = {
+    module: { exports: {} },
+    process: { platform: "win32" },
+    Date,
+    require: (name) => {
+      assert.equal(name, "child_process")
+      return {
+        execFileSync: () => assert.fail("consulta bloqueou o event loop"),
+        execFile: (_cmd, _args, _opts, callback) => { spawns++; finish = callback; return new EventEmitter() },
+      }
+    },
+  }
+  vm.runInNewContext(fs.readFileSync(require.resolve("../electron/process-tools"), "utf8"), context)
+  const api = context.module.exports
+  const first = api.isSteamGameRunningAsync()
+  assert.equal(api.isSteamGameRunningAsync(), first)
+  let settled = false
+  first.then(() => { settled = true })
+  await new Promise(setImmediate)
+  assert.equal(settled, false)
+  finish(null, "1")
+  assert.equal(await first, true)
+  assert.equal(await api.isSteamGameRunningAsync(), true)
+  assert.equal(spawns, 1)
 })
 
 test("exports mantêm a versão síncrona (usada fora do poll)", () => {

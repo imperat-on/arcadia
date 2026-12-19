@@ -12,23 +12,14 @@ import {
   useState,
   type ReactNode,
 } from "react"
+import { readCachedProfile, writeCachedProfile, type PerfilOnline } from "./profileCache"
 
 export type AccountStatus = "carregando" | "deslogado" | "logado"
 
 /** Identificador opcional da conta proprietária, configurado no build. */
 export const OWNER_USERNAME = ""
 
-export interface PerfilOnline {
-  username: string | null
-  avatar_url: string | null
-  display_name?: string | null
-  summary?: string | null
-  country?: string | null
-  city?: string | null
-  showcase?: string[]
-  background_url?: string | null
-  banner_url?: string | null
-}
+export type { PerfilOnline } from "./profileCache"
 
 /** Campos que o perfil local espelha do online (whitelist). */
 export const CAMPOS_ESPELHO: Array<keyof PerfilOnline> = [
@@ -88,84 +79,92 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AccountSession | null>(null)
   const [perfil, setPerfil] = useState<PerfilOnline | null>(null)
 
-  // A sessão já traz o username seguro. Mostramos essa identidade imediatamente
-  // e buscamos display_name/avatar em segundo plano; bloquear toda a interface
-  // por mais uma ida ao backend fazia o login parecer muito mais lento.
-  const perfilInicial = (sessao: AccountSession | null): PerfilOnline => ({
-    username: sessao?.user?.username ?? null,
-    avatar_url: null,
-  })
+  const sessionRef = useRef<AccountSession | null>(null)
+  const sessionVersionRef = useRef(0)
+  const perfilRef = useRef<PerfilOnline | null>(null)
+  const perfilConfirmadoRef = useRef<PerfilOnline | null>(null)
   const perfilRequestRef = useRef(0)
   const perfilInFlightRef = useRef<{ userId: string; promise: Promise<void> } | null>(null)
 
+  const aplicarPerfil = useCallback((profile: PerfilOnline | null) => {
+    perfilRef.current = profile
+    setPerfil(profile)
+  }, [])
+
   const carregarPerfil = useCallback(async (sessao: AccountSession | null, forcar = false) => {
-    const userId = sessao?.user?.id ?? ""
+    const userId = sessao?.user?.id
+    if (!userId || sessionRef.current?.user.id !== userId) return
     const ongoing = perfilInFlightRef.current
-    if (!forcar && userId && ongoing?.userId === userId) {
+    if (!forcar && ongoing?.userId === userId) {
       await ongoing.promise
       return
     }
 
     const requestId = ++perfilRequestRef.current
-    const base = perfilInicial(sessao)
     const promise = (async () => {
       try {
         const r = await withTimeout(window.launcherAPI?.accountProfile(), 10_000)
-        // Uma troca rápida de conta não pode deixar o perfil antigo sobrescrever
-        // a identidade da sessão nova.
-        if (requestId !== perfilRequestRef.current) return
+        // Respostas de uma conta anterior ou anteriores a uma edição são ignoradas.
+        if (requestId !== perfilRequestRef.current || sessionRef.current?.user.id !== userId) return
         if (r?.ok && r.profile) {
-          setPerfil(r.profile)
-          return
+          perfilConfirmadoRef.current = r.profile
+          writeCachedProfile(userId, r.profile)
+          aplicarPerfil(r.profile)
         }
+        // Falha de rede mantém a identidade já hidratada do disco.
       } catch {
-        /* rede falhou — mantém o perfil mínimo já pintado */
-      }
-      if (requestId === perfilRequestRef.current) {
-        setPerfil((atual) => atual ?? base)
+        // Uma falha da ponte IPC também preserva o perfil salvo.
       }
     })()
-    const entrada = userId ? { userId, promise } : null
-    if (entrada) perfilInFlightRef.current = entrada
+    const entrada = { userId, promise }
+    perfilInFlightRef.current = entrada
     try {
       await promise
     } finally {
-      if (entrada && perfilInFlightRef.current === entrada) {
-        perfilInFlightRef.current = null
-      }
+      if (perfilInFlightRef.current === entrada) perfilInFlightRef.current = null
     }
-  }, [])
+  }, [aplicarPerfil])
+
+  const aplicarSessao = useCallback((sessao: AccountSession | null, perfilInicial?: PerfilOnline | null) => {
+    const userId = sessao?.user.id
+    const mudouConta = userId !== sessionRef.current?.user.id
+    if (mudouConta || !sessao) {
+      sessionVersionRef.current++
+      perfilRequestRef.current++
+      perfilInFlightRef.current = null
+      const cached = userId ? readCachedProfile(userId) : null
+      perfilConfirmadoRef.current = perfilInicial ?? cached
+      aplicarPerfil(perfilInicial ?? cached ?? (sessao ? { username: sessao.user.username ?? null, avatar_url: null } : null))
+    } else if (perfilInicial) {
+      perfilConfirmadoRef.current = perfilInicial
+      aplicarPerfil(perfilInicial)
+    }
+    if (sessao && perfilInicial && userId) writeCachedProfile(userId, perfilInicial)
+    sessionRef.current = sessao
+    setSession(sessao)
+    setStatus(sessao ? "logado" : "deslogado")
+    if (sessao && !perfilInicial) void carregarPerfil(sessao)
+  }, [aplicarPerfil, carregarPerfil])
 
   useEffect(() => {
     let vivo = true
-    withTimeout(window.launcherAPI?.accountStatus(), 12_000).then((r) => {
-      if (!vivo) return
-      const sessao = r?.session ?? null
-      setSession(sessao)
-      setStatus(r?.session ? "logado" : "deslogado")
-      if (sessao) {
-        // Libera a UI agora. O perfil completo não é requisito para autenticar.
-        setPerfil(perfilInicial(sessao))
-        void carregarPerfil(sessao)
-      } else {
-        perfilRequestRef.current++
-        perfilInFlightRef.current = null
-        setPerfil(null)
-      }
-    })
+    let recebeuEventoPosterior = false
+    let sessaoInicial: AccountSession | null = null
     const off = window.launcherAPI?.onAuthChanged((data) => {
       if (!vivo) return
       const sessao = data.session ?? null
-      setSession(sessao)
-      setStatus(sessao ? "logado" : "deslogado")
-      if (sessao) {
-        setPerfil(perfilInicial(sessao))
-        void carregarPerfil(sessao)
-      } else {
-        perfilRequestRef.current++
-        perfilInFlightRef.current = null
-        setPerfil(null)
+      if (data.event === "INITIAL_SESSION" && sessao) {
+        sessaoInicial = sessao
+        const cache = readCachedProfile(sessao.user.id)
+        if (cache) aplicarSessao(sessao, cache)
+        return
       }
+      recebeuEventoPosterior = true
+      aplicarSessao(sessao)
+    })
+    withTimeout(window.launcherAPI?.accountStatus(), 12_000).then((r) => {
+      // Login/logout ocorrido durante o boot tem prioridade sobre o snapshot.
+      if (vivo && !recebeuEventoPosterior) aplicarSessao(r?.session ?? sessaoInicial, r?.profile)
     })
     return () => {
       vivo = false
@@ -173,7 +172,24 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       perfilInFlightRef.current = null
       off?.()
     }
-  }, [carregarPerfil])
+  }, [aplicarSessao])
+
+  const confirmarAlteracao = useCallback((campos: Partial<PerfilOnline>) => {
+    perfilRequestRef.current++
+    perfilInFlightRef.current = null
+    aplicarPerfil({ ...(perfilRef.current ?? { username: sessionRef.current?.user.username ?? null, avatar_url: null }), ...campos })
+    const confirmado = perfilConfirmadoRef.current
+    const userId = sessionRef.current?.user.id
+    if (confirmado && userId) {
+      // Só dados confirmados são persistidos. Edições otimistas ainda pendentes
+      // continuam apenas na memória até o servidor confirmar seu salvamento.
+      const atualizado = { ...confirmado, ...campos }
+      perfilConfirmadoRef.current = atualizado
+      writeCachedProfile(userId, atualizado)
+    } else {
+      void carregarPerfil(sessionRef.current, true)
+    }
+  }, [aplicarPerfil, carregarPerfil])
 
   const signUp = useCallback(async (email: string, username: string, password: string) => {
     try {
@@ -184,7 +200,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         }
       )
     } catch (e) {
-      return { ok: false, error: e?.message || "exceção" }
+      return { ok: false, error: (e instanceof Error ? e.message : String(e)) || "exceção" }
     }
   }, [])
 
@@ -197,75 +213,74 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         }
       )
     } catch (e) {
-      return { ok: false, error: e?.message || "exceção" }
+      return { ok: false, error: (e instanceof Error ? e.message : String(e)) || "exceção" }
     }
   }, [])
 
   const signOut = useCallback(async () => {
+    const version = sessionVersionRef.current
     try {
       await window.launcherAPI?.accountSignOut()
     } finally {
-      // O evento IPC e a fonte normal, mas o estado local nao deve ficar preso
-      // caso a janela perca o evento ou o backend esteja momentaneamente fora.
-      perfilRequestRef.current++
-      perfilInFlightRef.current = null
-      setSession(null)
-      setStatus("deslogado")
-      setPerfil(null)
+      if (version === sessionVersionRef.current) aplicarSessao(null)
     }
-  }, [])
+  }, [aplicarSessao])
 
   const setAvatar = useCallback(async (filePath: string) => {
+    const version = sessionVersionRef.current
     try {
       const r = await window.launcherAPI?.accountSetAvatar(filePath)
-      if (r?.ok && r.avatar_url) {
-        // ATENÇÃO: o spread tem que vir ANTES — se vier depois, o avatar_url
-        // ANTIGO do ...p sobrescreve o novo (bug: só atualizava no restart).
-        setPerfil((p) => ({ ...(p ?? { username: null, avatar_url: null }), avatar_url: r.avatar_url ?? null }))
-      }
+      if (r?.ok && r.avatar_url && version === sessionVersionRef.current) confirmarAlteracao({ avatar_url: r.avatar_url })
       return r || { ok: false, error: "API indisponível" }
     } catch (e) {
-      return { ok: false, error: e?.message || "exceção" }
+      return { ok: false, error: (e instanceof Error ? e.message : String(e)) || "exceção" }
     }
-  }, [])
+  }, [confirmarAlteracao])
 
   const setAvatarBytes = useCallback(async (bytes: Uint8Array, mime: string, ext: string) => {
+    const version = sessionVersionRef.current
     try {
       const r = await window.launcherAPI?.accountSetAvatarBytes(bytes, mime, ext)
-      if (r?.ok && r.avatar_url) {
-        setPerfil((p) => ({ ...(p ?? { username: null, avatar_url: null }), avatar_url: r.avatar_url ?? null }))
-      }
+      if (r?.ok && r.avatar_url && version === sessionVersionRef.current) confirmarAlteracao({ avatar_url: r.avatar_url })
       return r || { ok: false, error: "API indisponível" }
     } catch (e) {
-      return { ok: false, error: e?.message || "exceção" }
+      return { ok: false, error: (e instanceof Error ? e.message : String(e)) || "exceção" }
     }
-  }, [])
+  }, [confirmarAlteracao])
 
   const setBackground = useCallback(async (filePath: string, kind: "background" | "banner" = "background") => {
+    const version = sessionVersionRef.current
     try {
       const r = await window.launcherAPI?.accountSetBackground(filePath, kind)
-      if (r?.ok && r.background_url) {
-        setPerfil((p) => ({ ...(p ?? { username: null, avatar_url: null }), [kind === "banner" ? "banner_url" : "background_url"]: r.background_url ?? null }))
+      if (r?.ok && r.background_url && version === sessionVersionRef.current) {
+        confirmarAlteracao({ [kind === "banner" ? "banner_url" : "background_url"]: r.background_url })
       }
       return r || { ok: false, error: "API indisponível" }
     } catch (e) {
-      return { ok: false, error: e?.message || "exceção" }
+      return { ok: false, error: (e instanceof Error ? e.message : String(e)) || "exceção" }
     }
-  }, [])
+  }, [confirmarAlteracao])
 
   const updatePerfil = useCallback(async (campos: Partial<PerfilOnline>) => {
-    // Atualiza a identidade em memória antes da rede terminar. A Sidebar e a
-    // ProfilePage consomem este estado; esperar a resposta fazia o nome/avatar
-    // parecerem salvos só depois de reiniciar o launcher.
-    setPerfil((p) => ({ ...(p ?? { username: session?.user?.username ?? null, avatar_url: null }), ...campos }))
+    const version = sessionVersionRef.current
+    // A UI responde ao salvar, e o disco recebe apenas a confirmação do servidor.
+    const alvo: Partial<PerfilOnline> = {}
+    for (const campo of CAMPOS_ESPELHO) {
+      if (campos[campo] !== undefined) Object.assign(alvo, { [campo]: campos[campo] })
+    }
+    aplicarPerfil({ ...(perfilRef.current ?? { username: sessionRef.current?.user.username ?? null, avatar_url: null }), ...alvo })
     try {
-      const alvo = { display_name: campos.display_name, summary: campos.summary, country: campos.country, city: campos.city, showcase: campos.showcase, background_url: campos.background_url, banner_url: campos.banner_url }
       const r = await window.launcherAPI?.accountUpdateProfile(alvo)
+      if (version === sessionVersionRef.current) {
+        if (r?.ok) confirmarAlteracao(alvo)
+        else void carregarPerfil(sessionRef.current, true)
+      }
       return r || { ok: false, error: "API indisponível" }
     } catch (e) {
-      return { ok: false, error: e?.message || "exceção" }
+      if (version === sessionVersionRef.current) void carregarPerfil(sessionRef.current, true)
+      return { ok: false, error: (e instanceof Error ? e.message : String(e)) || "exceção" }
     }
-  }, [session?.user?.username])
+  }, [aplicarPerfil, carregarPerfil, confirmarAlteracao])
 
   const reloadPerfil = useCallback(async () => {
     await carregarPerfil(session, true)

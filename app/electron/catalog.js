@@ -101,7 +101,7 @@ async function catalogGet(pathname, opts = {}) {
   async function _buscar() {
     const url = `${String(config.url).replace(/\/$/, "")}${caminho}`
     const headers = {
-      ...authHeaders(),
+      ...(/^\/catalog\/v1\/(sysinfo|stats|meta|hltb)\/\d{1,10}$/.test(caminho) ? {} : authHeaders()),
       accept: "application/json",
       "accept-encoding": "gzip",
     }

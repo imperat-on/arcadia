@@ -73,7 +73,7 @@ function makeRetroDownloadChoice(game: RetroGame): RetroDownloadChoice {
   const uris = Array.isArray(game.uris)
     ? game.uris.filter((uri): uri is string => Boolean(uri))
     : []
-  const source = game.sourceTitle || game.sourceId
+  const source = game.sourceTitle || game.sourceId || ""
   const title = game.originalTitle || game.title
   return {
     game,
@@ -719,7 +719,7 @@ function RetroDetail({
       title: game.title,
       systemId: game.systemId,
       platform: game.platform,
-      cover,
+      cover: cover ?? undefined,
       hero,
       description: game.description,
       genres: game.genres,
@@ -757,7 +757,7 @@ function RetroDetail({
     title: game.title,
     launcher: "retro",
     launch_cmd: [],
-    cover,
+    cover: cover ?? undefined,
     hero,
     description: game.description,
     platform: game.platform,
@@ -788,7 +788,7 @@ function RetroDetail({
     <>
       <StoreGamePage
         embedded
-        jogo={{ appid: game.id, title: game.title, cover, capa: cover, heroi: hero, manifest: true }}
+        jogo={{ appid: game.id, title: game.title, cover: cover ?? undefined, capa: cover ?? undefined, heroi: hero, manifest: true }}
         game={retroGame}
         onClose={onClose}
         onBaixar={() => onDownloadUri("")}

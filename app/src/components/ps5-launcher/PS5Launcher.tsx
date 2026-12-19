@@ -1,5 +1,7 @@
 "use client"
 
+import { normalizeSearchText } from "../searchText"
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { Game } from "./types"
 import { HeroSection } from "./HeroSection"
@@ -452,12 +454,12 @@ export function PS5Launcher() {
   // Jogos ocultos só aparecem com "Mostrar ocultos" ligado (menu do Select).
   const GRID_COLUMNS = 7
   const viewGames = useMemo(() => {
-    const query = librarySearch.trim().toLocaleLowerCase()
+    const query = normalizeSearchText(librarySearch)
     return games.filter((game) => {
       if (!showHidden && game.hidden) return false
       if (libraryFilter === "favorites" && !game.favorite) return false
       if (libraryFilter === "collections" && !game.categories?.length) return false
-      if (query && !game.title.toLocaleLowerCase().includes(query)) return false
+      if (query && !normalizeSearchText(game.title).includes(query)) return false
       return true
     })
   }, [games, showHidden, libraryFilter, librarySearch])

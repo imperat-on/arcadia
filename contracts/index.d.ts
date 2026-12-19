@@ -64,8 +64,21 @@ export interface SafeAuthResult {
   usernameReal?: string
 }
 
+export interface SafeAccountProfile {
+  username: string | null
+  avatar_url: string | null
+  display_name?: string | null
+  summary?: string | null
+  country?: string | null
+  city?: string | null
+  showcase?: string[]
+  background_url?: string | null
+  banner_url?: string | null
+}
+
 export interface SafeAccountStatus {
   session: SafeAccountSession | null
+  profile?: SafeAccountProfile | null
   error: string | null
 }
 

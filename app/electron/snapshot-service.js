@@ -5,7 +5,7 @@ const path = require("node:path")
 const crypto = require("node:crypto")
 const os = require("node:os")
 
-const SNAPSHOT_VERSION = 1
+const SNAPSHOT_VERSION = 2
 const MAX_LABEL_LENGTH = 120
 
 function safePart(value, fallback = "item") {
@@ -31,6 +31,7 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
   if (!snapshotsDir) throw new Error("snapshotsDir é obrigatório")
   const root = path.resolve(snapshotsDir)
   const selectedTargets = new WeakMap()
+  const backupTargets = new WeakMap()
 
   function existingDirectory(directory) {
     try {
@@ -61,21 +62,40 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
     return path.join(root, safePart(gameId, "unknown"))
   }
 
+  function inventory(directory) {
+    const files = []
+    function visit(current, relative = "") {
+      for (const name of fsImpl.readdirSync(current).sort()) {
+        const entry = path.join(current, name)
+        const key = relative ? `${relative}/${name}` : name
+        const stat = fsImpl.lstatSync(entry)
+        if (stat.isSymbolicLink()) throw new Error("snapshot_link_invalido")
+        if (stat.isDirectory()) visit(entry, key)
+        else if (stat.isFile()) files.push({ path: key, size: stat.size, sha256: crypto.createHash("sha256").update(fsImpl.readFileSync(entry)).digest("hex") })
+        else throw new Error("snapshot_arquivo_invalido")
+      }
+    }
+    visit(directory)
+    return files
+  }
+
   function readManifest(file) {
     try {
       const manifest = JSON.parse(fsImpl.readFileSync(file, "utf8"))
       if (
-        manifest?.version !== SNAPSHOT_VERSION ||
+        ![1, SNAPSHOT_VERSION].includes(manifest?.version) ||
+        (manifest.version === SNAPSHOT_VERSION && !Array.isArray(manifest.files)) ||
         typeof manifest.id !== "string" ||
         typeof manifest.gameId !== "string" ||
         typeof manifest.created_at !== "string"
       ) return null
       return {
-        version: SNAPSHOT_VERSION,
+        version: manifest.version,
         id: manifest.id,
         gameId: manifest.gameId,
         created_at: manifest.created_at,
         label: typeof manifest.label === "string" ? manifest.label : "",
+        files: manifest.files,
         source_name: typeof manifest.source_name === "string" ? manifest.source_name : "",
       }
     } catch {
@@ -127,6 +147,7 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
         created_at: now().toISOString(),
         label: String(label || "").trim().slice(0, MAX_LABEL_LENGTH),
         source_name: path.basename(source),
+        files: inventory(path.join(temporary, "data")),
       }
       fsImpl.writeFileSync(path.join(temporary, "manifest.json"), JSON.stringify(manifest, null, 2))
       fsImpl.renameSync(temporary, directory)
@@ -169,6 +190,12 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
         dereference: false,
         filter: (entry) => !fsImpl.lstatSync(entry).isSymbolicLink(),
       })
+      // Valida a cópia completa antes de mover os saves ativos. Snapshots legados
+      // continuam legíveis, mas precisam conter pelo menos um arquivo regular.
+      const copied = inventory(temporary)
+      if (manifest.files !== undefined) {
+        if (!Array.isArray(manifest.files) || JSON.stringify(copied) !== JSON.stringify(manifest.files)) throw new Error("snapshot_integridade_invalida")
+      } else if (!copied.length) throw new Error("snapshot_sem_dados")
       if (fsImpl.existsSync(target)) {
         const suffix = crypto.randomUUID().slice(0, 8)
         previousPath = backup ? `${target}.arcadia-backup-${Date.now()}-${suffix}` : `${target}.arcadia-rollback-${suffix}`
@@ -179,6 +206,7 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
       if (previousPath && !backup) {
         try { fsImpl.rmSync(previousPath, { recursive: true, force: true }) } catch {}
       }
+      if (owner && backupPath) backupTargets.set(owner, { account, gameId: String(gameId), path: backupPath })
       return { ok: true, backupPath, snapshot: manifest }
     } catch (error) {
       try { fsImpl.rmSync(temporary, { recursive: true, force: true }) } catch {}
@@ -206,7 +234,12 @@ function createSnapshotService({ snapshotsDir, fsImpl = fsDefault, now = () => n
     }
   }
 
-  return { create, list, restore, remove, authorizeTarget, safePart }
+  function backupFor(gameId, owner, account = null) {
+    const record = owner && backupTargets.get(owner)
+    return record?.account === account && record.gameId === String(gameId) && existingDirectory(record.path) === record.path ? record.path : ""
+  }
+
+  return { create, list, restore, remove, authorizeTarget, backupFor, safePart }
 }
 
 module.exports = { SNAPSHOT_VERSION, createSnapshotService, safePart }

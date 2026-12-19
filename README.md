@@ -70,7 +70,7 @@ cp config.example.json config.json # if install.sh did not create it
 
 ### Windows
 
-Install Git and Node.js 22, then run these commands in PowerShell:
+Install Git and Node.js 22.12 or newer, then run these commands in PowerShell:
 
 ```powershell
 git clone https://github.com/imperat-on/arcadia.git
@@ -135,6 +135,19 @@ User data (config, library, downloads, prefixes, artwork) lives under
 is never versioned. Set `ARCADIA_DATA_DIR=/absolute/path` to use an isolated
 directory for development or testing; the Electron caches follow the same
 directory.
+
+Development builds run TypeScript in strict mode through `npm run build`.
+Run `npm test` and `npm audit` from `app/` to check regressions and dependencies.
+The local `.npmrc` omits automatically installed peer packages. Required peers
+are direct dependencies. Windows builds use NSIS and portable targets, so the
+unused Squirrel.Windows toolchain is excluded. Security overrides in
+`app/package.json` pin patched dependencies of Electron Builder.
+
+Git updates prepare dependencies and the build in a temporary checkout before
+activating the new version. Save snapshots include file sizes and SHA-256 hashes.
+Restores validate the staged copy and keep the previous saves in a backup that
+can be opened from the saves panel. Legacy snapshots remain readable, with no
+hash verification available for their original contents.
 
 ## Architecture
 

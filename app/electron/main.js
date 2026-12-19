@@ -34,6 +34,13 @@ ignoreBrokenPipe(process.stderr)
 // (~900MB por cópia) e duas instâncias gravando o mesmo config.json/estado
 // corrompem dados. O handler referencia a global `win` (declarada mais
 // abaixo) — só executa quando o evento dispara, já com win inicializada.
+if (process.env.ARCADIA_DATA_DIR) {
+  const isolatedData = require("./runtime-paths").getDataDir()
+  const electronData = require("path").join(isolatedData, "electron")
+  require("fs").mkdirSync(electronData, { recursive: true })
+  app.setPath("userData", electronData)
+  app.setPath("sessionData", electronData)
+}
 const lockUnico = app.requestSingleInstanceLock()
 if (!lockUnico) {
   app.quit()
@@ -1096,7 +1103,7 @@ const armarPollJogo = () => {
           isSteamGameRunningAsync().then(decidir)
         }
       } else {
-                execFile("pgrep", ["-f", PADRAO_JOGO], (err) => {
+        execFile("pgrep", ["-f", PADRAO_JOGO], (err) => {
           if (runningGameGeneration !== generation || !runningGameInterval) return
           const rodando = !err
           if (rodando) processoJogoVisto = true
@@ -1109,6 +1116,11 @@ const armarPollJogo = () => {
             return
           }
           if (rodando) {
+            const ativo = jogoAtivo || jogoEncerrando || ultimoJogoAtivo
+            if (ativo) {
+              ativo.ultimoSinalEm = Date.now()
+              ativo.maxSessionMs = Date.now() - ativo.startedAt
+            }
             marcar(true)
             sinalDeVida = 0
             return
@@ -3490,6 +3502,12 @@ app.whenReady().then(() => {
     return saveSnapshots.authorizeTarget(gameId, filePaths[0], e.sender, perfil)
   })
   ipcMain.handle("saves:restore", (e, payload = {}) => saveSnapshots.restore(payload, { owner: e.sender, account: conta() }))
+  ipcMain.handle("saves:openBackup", async (e, gameId) => {
+    const backup = saveSnapshots.backupFor(gameId, e.sender, conta())
+    if (!backup) return { ok: false, error: "backup_invalido" }
+    const error = await shell.openPath(backup)
+    return { ok: !error, error: error || undefined }
+  })
   ipcMain.handle("saves:delete", (_e, payload = {}) => saveSnapshots.remove(payload))
 
   ipcMain.handle("game:launch", async (_e, payload) => {
@@ -4437,24 +4455,18 @@ app.whenReady().then(() => {
   // ── Atualização do Arcadia ───────────────────────────────────────────────
   ipcMain.handle("update:state", () => updater.estado())
   ipcMain.handle("update:check", () => updater.verificar())
-  ipcMain.handle("update:apply", async (_e, { depsMudaram } = {}) => {
+  ipcMain.handle("update:apply", async (_e) => {
     const janela = BrowserWindow.fromWebContents(_e.sender)
     const r = await updater.aplicar((p) => {
       if (janela && !janela.isDestroyed()) janela.webContents.send("update:progress", p)
-    }, Boolean(depsMudaram))
+    })
     if (!r.ok) return r
     // Reinício no MESMO modo: o `dist/` acabou de ser refeito e o processo
     // atual ainda tem em memória o front-end antigo. Mesmo esquema do
     // "Big Picture", só que preservando o modo em que já estávamos.
     try {
-      const child = spawn(process.execPath, ["."], {
-        cwd: path.join(__dirname, ".."),
-        detached: true,
-        stdio: "ignore",
-        env: { ...process.env },
-      })
-      child.unref()
-      setTimeout(() => app.quit(), 500)
+      app.relaunch({ args: process.argv.slice(1) })
+      app.quit()
     } catch (e) {
       return { ok: true, reiniciou: false, error: String(e) }
     }

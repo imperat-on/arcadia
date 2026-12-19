@@ -80,7 +80,13 @@ function erroContaTrocada() {
 const retroMetadataCache = new Map()
 
 function isPortableArtwork(value) {
-  return typeof value === "string" && /^https?:\/\//i.test(value.trim())
+  if (typeof value !== "string" || value.length > 2048) return false
+  try {
+    const url = new URL(value.trim())
+    return url.protocol === "https:" && !url.username && !url.password
+  } catch {
+    return false
+  }
 }
 
 function isRetroGame(gameOrId) {
@@ -148,11 +154,17 @@ function payloadBiblioteca(game, override = {}) {
       if (metadata[key] && !isPortableArtwork(metadata[key])) delete metadata[key]
     }
   }
+  const portableArtwork = {}
+  if (!retro) {
+    for (const key of ["cover", "hero", "icon"]) {
+      if (isPortableArtwork(game[key])) portableArtwork[key] = game[key].trim()
+    }
+  }
   return {
     appid: game.id,
     title: game.title || game.id,
     platform: retro ? "emulator" : game.platform || "windows",
-    ...(retro ? { retro: true, ...metadata } : {}),
+    ...(retro ? { retro: true, ...metadata } : portableArtwork),
   }
 }
 
@@ -214,6 +226,15 @@ async function push() {
     }
     return p?.title || id
   }
+  const arteDe = (id) => {
+    const p = pendentes.find((x) => x.id === id)
+    if (p && (p.cover || p.hero || p.icon)) return p
+    if (Array.isArray(libGlobal)) {
+      const g = libGlobal.find((x) => x && x.id === id)
+      if (g && (g.cover || g.hero || g.icon)) return g
+    }
+    return p || {}
+  }
   // owned === null significa posse ilegível (ausente/corrompido). Nesse caso
   // pulamos o diff de posse: não reenviamos títulos de owned (sem perda —
   // o próximo push com posse legível cuida) e não emitimos removals.
@@ -224,8 +245,20 @@ async function push() {
       if (ids.has(id)) continue
       const prev = enviados[id]
       const titulo = tituloDe(id)
-      if (!prev || prev.title !== titulo) {
-        p_lib.push({ appid: id, title: titulo, platform: "windows" })
+      const arte = arteDe(id)
+      const payload = payloadBiblioteca({
+        id,
+        title: titulo,
+        platform: "windows",
+        cover: arte.cover,
+        hero: arte.hero,
+        icon: arte.icon,
+      })
+      if (
+        !prev || prev.title !== titulo ||
+        prev.cover !== payload.cover || prev.hero !== payload.hero || prev.icon !== payload.icon
+      ) {
+        p_lib.push(payload)
       }
     }
   }
@@ -396,6 +429,13 @@ async function pull() {
   for (const row of retroRows) {
     const remoteCover = metadataRetro.get(row.appid)?.cover
     const localOverride = overridesRetro[row.appid]
+    // Se a cópia do servidor ainda não tem arte, apaga somente o watermark
+    // local dessa linha. O próximo push reenviará a capa portátil já conhecida.
+    const remoteHasArt = [row.cover, row.hero, row.icon].some(isPortableArtwork)
+    if (!remoteHasArt && metadataRetro.get(row.appid)?.cover && st.libPush?.[row.appid]) {
+      delete st.libPush[row.appid]
+      mudou = true
+    }
     if (isPortableArtwork(remoteCover) && localOverride && localOverride.cover && !isPortableArtwork(localOverride.cover)) {
       localOverride.cover = remoteCover
       overridesRetroMudou = true
@@ -593,6 +633,15 @@ async function pull() {
   // jogo volta no proximo pull. Criar o watermark no pull faz a remocao
   // local propagar para o servidor e para as outras maquinas.
   let libPushMudou = false
+  // A confirmed absence on both ends must not suppress a future local re-add.
+  // Unknown Steam ownership still preserves its watermark.
+  for (const id of Object.keys(enviados)) {
+    if (!idsDoServidor.has(id) && !ids.has(id) &&
+        (owned !== null ? !owned.has(id) : !id.startsWith("steam:"))) {
+      delete enviados[id]
+      libPushMudou = true
+    }
+  }
   for (const row of data) {
     const id = row && row.appid
     if (!id) continue

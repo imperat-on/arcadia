@@ -5,7 +5,7 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const path = require("node:path")
 const { backendFetch, getClient, resolveBackendIpv4 } = require("../electron/supabase/client")
-const { myProfile } = require("../electron/supabase/auth")
+const { myProfile, status } = require("../electron/supabase/auth")
 
 test("falha de rede vira resposta controlada em vez de rejeitar o IPC", async () => {
   const response = await backendFetch("https://example.invalid", {}, async () => {
@@ -177,11 +177,43 @@ test("getUser renova token expirado usando refresh_token", async () => {
   }
 })
 
+test("bootstrap devolve sessão e perfil numa só consulta protegida por RLS", async () => {
+  const client = getClient()
+  const auth = client.auth
+  const originalFrom = client.from
+  const originalGetSession = auth.getSession
+  const originalGetUser = auth.getUser
+  const originalSession = auth._session
+  const session = { access_token: `bootstrap-${Date.now()}`, user: { id: "u-bootstrap", user_metadata: { username: "player" } } }
+  let selects = 0
+  auth._session = session
+  auth.getSession = async () => ({ data: { session }, error: null })
+  auth.getUser = async () => { throw new Error("bootstrap deve validar a linha pela RLS em uma consulta") }
+  client.from = (table) => {
+    assert.equal(table, "profiles")
+    return { select() { return this }, eq(field, value) { assert.equal(field, "id"); assert.equal(value, session.user.id); return this }, async maybeSingle() {
+      selects++
+      return { data: { username: "player", avatar_url: null, display_name: "Player" }, error: null }
+    } }
+  }
+  try {
+    const result = await status()
+    assert.equal(result.session, session)
+    assert.deepEqual(result.profile, { username: "player", avatar_url: null, display_name: "Player", summary: null, country: null, city: null, showcase: [], background_url: null, banner_url: null })
+    assert.equal(selects, 1)
+  } finally {
+    client.from = originalFrom
+    auth.getSession = originalGetSession
+    auth.getUser = originalGetUser
+    auth._session = originalSession
+    auth._resetUserCache()
+  }
+})
+
 test("myProfile compartilha SELECT concorrente e reaproveita cache curto", async () => {
   const client = getClient()
   const auth = client.auth
   const originalFrom = client.from
-  const originalGetUser = auth.getUser
   const originalSession = auth._session
   const token = `profile-token-${process.pid}-${Date.now()}`
   let chamadas = 0
@@ -190,7 +222,6 @@ test("myProfile compartilha SELECT concorrente e reaproveita cache curto", async
   const iniciou = new Promise((resolve) => { iniciar = resolve })
   const bloqueio = new Promise((resolve) => { liberar = resolve })
   auth._session = { access_token: token, user: { id: "u-profile-single-flight" } }
-  auth.getUser = async () => ({ data: { user: auth._session.user }, error: null })
   client.from = () => ({
     select() { return this },
     eq() { return this },
@@ -217,7 +248,6 @@ test("myProfile compartilha SELECT concorrente e reaproveita cache curto", async
   } finally {
     liberar?.()
     client.from = originalFrom
-    auth.getUser = originalGetUser
     auth._session = originalSession
     auth._resetUserCache()
   }

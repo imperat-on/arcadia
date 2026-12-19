@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { Game } from "../ps5-launcher/types"
 import { Sidebar, type DesktopView, type ConfigSub } from "./Sidebar"
 import { WindowControls } from "./WindowControls"
+import { InstallDialog } from "./InstallDialog"
 import { LibraryView } from "./LibraryView"
 import { DownloadsView } from "./DownloadsView"
 import { SourcesView } from "./SourcesView"
@@ -264,14 +265,14 @@ export function DesktopLauncher() {
     setView(destino)
   }, [])
 
+  const [instalando, setInstalando] = useState<Game | null>(null)
   const instalar = useCallback((g: Game) => {
     if (g.launcher === "steam") {
       const appid = String(g.id).replace(/^steam:/, "")
       void launchDesktopCommand(["steam", `steam://install/${appid}`])
       return
     }
-    // Epic/custom: a página do jogo cobre instalação; abrir a página basta.
-    setJogoPagina(g)
+    setInstalando(g)
   }, [launchDesktopCommand])
 
   // Página aberta segura snapshot; após recarregar a lista, sincroniza pelo id
@@ -321,7 +322,7 @@ export function DesktopLauncher() {
       <ProfileBridge perfilLocal={profile} setPerfilLocal={setProfile} />
       <div
         ref={returnSurface}
-        className="arcadia-desktop-retro app-drag flex h-screen w-full select-none overflow-hidden bg-black text-white antialiased"
+        className="arcadia-desktop-retro flex h-screen w-full select-none overflow-hidden bg-black text-white antialiased"
         onKeyDownCapture={(event) => {
           const action =
             event.target instanceof HTMLElement
@@ -445,7 +446,7 @@ export function DesktopLauncher() {
               <HomeView games={games} />
             )}
             {!jogoPagina && !retroPaginaJogo && view === "biblioteca" && (
-              <LibraryView
+              <LibraryView onInstall={instalar}
                 games={games}
                 tilesColor={cfg.tiles_color}
                 alwaysTitles={cfg.always_titles}
@@ -494,6 +495,7 @@ export function DesktopLauncher() {
         </div>
       </main>
 
+      {instalando && <InstallDialog game={instalando} onClose={() => setInstalando(null)} />}
       {jogoConfig && (
         <GameSettingsDialog
           game={jogoConfig}

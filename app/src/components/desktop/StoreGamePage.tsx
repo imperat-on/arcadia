@@ -385,8 +385,8 @@ export function StoreGamePage({
               {!naBiblioteca ? (
                 <>
                   <GhostBtn
-                    onClick={onAdicionar}
-                    disabled={ocupado}
+                    onClick={() => onAdicionar?.()}
+                    disabled={ocupado || !onAdicionar}
                     label={t("store.adicionar_biblioteca")}
                   >
                     <svg

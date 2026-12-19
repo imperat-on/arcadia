@@ -51,7 +51,7 @@ test("run() de binário inexistente devolve erro, não lança", async () => {
   )
 })
 
-test("aplicar executa o npm real depois do fast-forward em clone isolado", { timeout: 30000 }, async (t) => {
+function fixture(t) {
   const raiz = fs.mkdtempSync(path.join(os.tmpdir(), "arcadia-updater-"))
   t.after(() => fs.rmSync(raiz, { recursive: true, force: true }))
   const remoto = path.join(raiz, "upstream")
@@ -67,22 +67,95 @@ test("aplicar executa o npm real depois do fast-forward em clone isolado", { tim
     version: "1.0.0",
     scripts: { build: "node build.js" },
   }))
-  fs.writeFileSync(path.join(remoto, "app", "build.js"), 'require("node:fs").writeFileSync("build.ok", "v1")')
+  const buildScript = (version) => `const fs = require("node:fs"); fs.mkdirSync("dist", {recursive:true}); fs.writeFileSync("dist/index.html", "${version}")`
+  fs.writeFileSync(path.join(remoto, "app", "build.js"), buildScript("v1"))
   git(remoto, "add", "app")
   git(remoto, "commit", "-m", "Initial package")
   git(raiz, "clone", remoto, clone)
-  fs.writeFileSync(path.join(remoto, "app", "build.js"), 'require("node:fs").writeFileSync("build.ok", "v2")')
-  git(remoto, "commit", "-am", "Update build")
+  fs.mkdirSync(path.join(clone, "app", "dist"))
+  fs.writeFileSync(path.join(clone, "app", "dist", "index.html"), "v1")
+  fs.mkdirSync(path.join(clone, "app", "node_modules"))
+  fs.writeFileSync(path.join(clone, "app", "node_modules", "existing"), "keep")
 
   const pastaElectron = path.join(clone, "app", "electron")
   fs.mkdirSync(pastaElectron)
   fs.copyFileSync(path.join(__dirname, "..", "electron", "updater.js"), path.join(pastaElectron, "updater.js"))
   fs.writeFileSync(path.join(pastaElectron, "httpfetch.js"), "exports.fetchRede = () => { throw Error('sem rede no teste') }")
   const isolado = require(path.join(pastaElectron, "updater.js"))
+  return { raiz, remoto, clone, git, isolado, buildScript }
+}
+
+test("aplicar prepara o build antes de avançar e calcula dependências pelos commits", { timeout: 30000 }, async (t) => {
+  const {remoto, clone, git, isolado, buildScript} = fixture(t)
+  fs.writeFileSync(path.join(remoto, "app", "build.js"), buildScript("v2"))
+  git(remoto, "commit", "-am", "Update build")
   const etapas = []
   const resultado = await isolado.aplicar(({ etapa }) => etapas.push(etapa), true)
   assert.equal(resultado.ok, true, resultado.error)
-  assert.deepEqual(etapas, ["pull", "deps", "build", "pronto"])
+  assert.deepEqual(etapas, ["pull", "build", "pronto"])
   assert.equal(git(clone, "rev-parse", "HEAD"), git(remoto, "rev-parse", "HEAD"))
-  assert.equal(fs.readFileSync(path.join(clone, "app", "build.ok"), "utf8"), "v2")
+  assert.equal(fs.readFileSync(path.join(clone, "app", "dist", "index.html"), "utf8"), "v2")
+})
+
+
+test("falha no build preserva HEAD, dependências e dist anteriores", { timeout: 30000 }, async (t) => {
+  const {raiz, remoto, clone, git, isolado} = fixture(t)
+  const previous = git(clone, "rev-parse", "HEAD")
+  fs.writeFileSync(path.join(remoto, "app", "build.js"), 'const fs = require("node:fs"); fs.mkdirSync("dist", {recursive:true}); fs.writeFileSync("dist/index.html", "broken"); process.exit(1)')
+  git(remoto, "commit", "-am", "Broken build")
+  const result = await isolado.aplicar()
+  assert.equal(result.ok, false)
+  assert.equal(git(clone, "rev-parse", "HEAD"), previous)
+  assert.equal(fs.readFileSync(path.join(clone, "app", "dist", "index.html"), "utf8"), "v1")
+  assert.equal(fs.readFileSync(path.join(clone, "app", "node_modules", "existing"), "utf8"), "keep")
+  assert.equal(fs.readdirSync(raiz).some((name) => name.startsWith(".arcadia-update-")), false)
+})
+
+test("falha ao ativar o Git recupera o dist e preserva arquivos locais", { timeout: 30000 }, async (t) => {
+  const {remoto, clone, git, isolado, buildScript} = fixture(t)
+  const previous = git(clone, "rev-parse", "HEAD")
+  fs.writeFileSync(path.join(clone, "collision.txt"), "local")
+  fs.writeFileSync(path.join(remoto, "collision.txt"), "remote")
+  fs.writeFileSync(path.join(remoto, "app", "build.js"), buildScript("v2"))
+  git(remoto, "add", ".")
+  git(remoto, "commit", "-m", "Collision")
+  const result = await isolado.aplicar()
+  assert.equal(result.ok, false)
+  assert.equal(git(clone, "rev-parse", "HEAD"), previous)
+  assert.equal(fs.readFileSync(path.join(clone, "collision.txt"), "utf8"), "local")
+  assert.equal(fs.readFileSync(path.join(clone, "app", "dist", "index.html"), "utf8"), "v1")
+})
+
+test("mudança real no pacote instala dependências mesmo com flag falsa", { timeout: 30000 }, async (t) => {
+  const {remoto, clone, git, isolado, buildScript} = fixture(t)
+  const pkg = path.join(remoto, "app", "package.json")
+  const manifest = JSON.parse(fs.readFileSync(pkg))
+  manifest.version = "1.0.1"
+  fs.writeFileSync(pkg, JSON.stringify(manifest))
+  fs.writeFileSync(path.join(remoto, "app", "build.js"), buildScript("v2"))
+  git(remoto, "commit", "-am", "New package")
+  const steps = []
+  const applying = isolado.aplicar(({etapa}) => steps.push(etapa), false)
+  assert.equal((await isolado.aplicar()).ok, false)
+  const result = await applying
+  assert.equal(result.ok, true, result.error)
+  assert.ok(steps.includes("deps"))
+  assert.equal(fs.existsSync(path.join(clone, "app", "node_modules", "existing")), false)
+  assert.equal(fs.readFileSync(path.join(clone, "app", "dist", "index.html"), "utf8"), "v2")
+})
+
+
+test("dependência ausente não altera a versão instalada", { timeout: 30000 }, async (t) => {
+  const {remoto, clone, git, isolado} = fixture(t)
+  const previous = git(clone, "rev-parse", "HEAD")
+  const pkg = path.join(remoto, "app", "package.json")
+  const manifest = JSON.parse(fs.readFileSync(pkg))
+  manifest.dependencies = { "fixture-missing": "file:./does-not-exist.tgz" }
+  fs.writeFileSync(pkg, JSON.stringify(manifest))
+  git(remoto, "commit", "-am", "Missing dependency")
+  const result = await isolado.aplicar()
+  assert.equal(result.ok, false)
+  assert.equal(git(clone, "rev-parse", "HEAD"), previous)
+  assert.equal(fs.readFileSync(path.join(clone, "app", "dist", "index.html"), "utf8"), "v1")
+  assert.equal(fs.readFileSync(path.join(clone, "app", "node_modules", "existing"), "utf8"), "keep")
 })

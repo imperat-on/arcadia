@@ -713,36 +713,6 @@ input,
   backdrop-filter: blur(36px) saturate(1.35) !important;
 }
 
-/* ─── Arrastar a janela de qualquer lugar (modo desktop frameless) ──────────
-   A raiz vira região de arraste; tudo que é interativo ou selecionável volta a
-   ser no-drag, senão o clique/seleção viraria movimento de janela. Um <input>
-   ainda precisa de no-drag para receber foco e permitir selecionar texto. */
-.app-drag {
-  -webkit-app-region: drag;
-}
-/* Tudo que é interativo, seleção-de-texto, OU rolável precisa ser no-drag.
-   Sem excluir áreas roláveis, o Electron intercepta o wheel e o scroll trava
-   por 1-2s antes de voltar (bug conhecido do drag region em cima de scroll). */
-.app-drag button,
-.app-drag a,
-.app-drag input,
-.app-drag select,
-.app-drag textarea,
-.app-drag video,
-.app-drag img,
-.app-drag [role="button"],
-.app-drag [role="dialog"],
-.app-drag [contenteditable="true"],
-.app-drag [data-no-drag],
-.app-drag .overflow-y-auto,
-.app-drag .overflow-x-auto,
-.app-drag .overflow-auto,
-.app-drag .overflow-y-scroll,
-.app-drag .overflow-x-scroll,
-.app-drag [class*="overflow-"] {
-  -webkit-app-region: no-drag;
-}
-
 /* UI polish helpers (desktop) */
 .ui-card {
   border: 1px solid rgba(255, 255, 255, 0.08);

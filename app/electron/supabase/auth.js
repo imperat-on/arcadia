@@ -231,8 +231,27 @@ async function signOut() {
 /** Estado atual da sessão (para o boot do renderer). */
 async function status() {
   const { data, error } = await getClient().auth.getSession()
-  if (error) return { session: null, error: error.message }
-  return { session: data.session, error: null }
+  if (error) return { session: null, profile: null, error: error.message }
+  const session = data.session ?? null
+  if (!session) return { session: null, profile: null, error: null }
+  // Entrega sessão e perfil no mesmo bootstrap. O perfil é consultado em uma
+  // única requisição, com RLS usando a própria sessão restaurada.
+  let timer
+  try {
+    // Não deixa uma conexão lenta transformar o bootstrap de conta em tela
+    // bloqueada. O SELECT continua em segundo plano e myProfile o compartilha.
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), 2_000)
+      timer.unref?.()
+    })
+    const result = await Promise.race([myProfile(), timeout])
+    return { session, profile: result?.ok ? result.profile : null, error: null }
+  } catch {
+    // A indisponibilidade do perfil não apaga uma sessão válida já restaurada.
+    return { session, profile: null, error: null }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function actualSessionUserId(client) {
@@ -242,11 +261,17 @@ function actualSessionUserId(client) {
 /** Perfil online do usuário logado (username + avatar + campos do servidor). */
 async function myProfile() {
   const client = getClient()
-  const { data: ud, error: ue } = await client.auth.getUser()
-  if (ue || !ud?.user) return { ok: false, error: "nao_logado" }
-  const me = String(ud.user.id)
-  const { data: sessionData } = await client.auth.getSession()
-  const token = String(sessionData?.session?.access_token || "")
+  // The exact session already owns this in-memory entry. A warm profile must
+  // not wait for another user-validation round trip after its cache expires.
+  const localSession = (await client.auth.getSession())?.data?.session
+  const localId = String(localSession?.user?.id || actualSessionUserId(client))
+  if (localId && localSession?.access_token) {
+    const ready = profileCache.get(`${localId}:${localSession.access_token}`)
+    if (ready && ready.expires > Date.now()) return { ok: true, profile: ready.profile }
+  }
+  if (!localSession?.user?.id || !localSession?.access_token) return { ok: false, error: "nao_logado" }
+  const me = String(localSession.user.id)
+  const token = String(localSession.access_token)
   const key = `${me}:${token}`
   const cached = profileCache.get(key)
   if (cached && cached.expires > Date.now()) {

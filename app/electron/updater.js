@@ -106,12 +106,13 @@ const git = (...args) => run(gitBin(), args)
 const NPM_ARGS = {
   version: ["--version"],
   deps: ["install", "--no-audit", "--no-fund"],
+  ci: ["ci", "--no-audit", "--no-fund"],
   build: ["run", "build"],
 }
 
-function runNpm(step) {
+function runNpm(step, directory = APP) {
   const args = NPM_ARGS[step]
-  const opts = { cwd: APP, windowsHide: true }
+  const opts = { cwd: directory, windowsHide: true }
   // No Windows, o npm padrão é npm.cmd. execFile só executa binários nativos.
   // O texto entregue ao cmd é composto exclusivamente pelos argumentos acima.
   if (process.platform === "win32") {
@@ -145,7 +146,8 @@ async function estado() {
   // usuário deixou na pasta não atrapalha um fast-forward — e contá-lo travava
   // a atualização de quem nunca mexeu em código nenhum.
   const sujo = await git("status", "--porcelain", "-uno")
-  if (sujo.ok && sujo.saida) {
+  if (!sujo.ok) return { podeAtualizar: false, motivo: "sem-git" }
+  if (sujo.saida) {
     const n = sujo.saida.split("\n").length
     return { podeAtualizar: false, motivo: "sujo", detalhe: String(n) }
   }
@@ -203,41 +205,94 @@ async function verificar() {
   }
 }
 
-/**
- * Puxa, instala dependências se preciso e reconstrói. Quem reinicia é o main.
- *
- * Cada passo avisa pelo `onProgresso` para a tela não ficar muda: o pull de
- * uma atualização grande e o `npm install` levam dezenas de segundos.
- */
-async function aplicar(onProgresso, depsMudaram = false) {
-  const passo = (etapa) => onProgresso?.({ etapa })
+// Prepara fontes, dependências e dist em um clone temporário no mesmo volume.
+// O checkout em uso só avança depois do build. Se a ativação falhar, os
+// diretórios anteriores voltam aos seus lugares antes de devolver o erro.
+let aplicando = false
+async function aplicar(onProgresso) {
+  if (aplicando) return { ok: false, error: "atualização já em andamento" }
+  aplicando = true
+  let temporary = ""
+  const swaps = []
+  const passo = (etapa) => { try { onProgresso?.({ etapa }) } catch {} }
+  try {
+    const st = await estado()
+    if (!st.podeAtualizar) return { ok: false, error: `bloqueado: ${st.motivo}`, ...st }
+    const previous = await shaLocal()
+    const npmVersion = await runNpm("version")
+    if (!npmVersion.ok) throw new Error(npmVersion.erro || "npm indisponível")
 
-  const st = await estado()
-  if (!st.podeAtualizar) return { ok: false, error: `bloqueado: ${st.motivo}`, ...st }
+    passo("pull")
+    const fetched = await git("fetch")
+    if (!fetched.ok) throw new Error(fetched.erro || "git fetch falhou")
+    const target = await git("rev-parse", "@{u}")
+    if (!target.ok) throw new Error(target.erro || "branch remota indisponível")
+    const ancestor = await git("merge-base", "--is-ancestor", previous, target.saida)
+    if (!ancestor.ok) throw new Error("a atualização não permite fast-forward")
+    const changed = await git("diff", "--name-only", previous, target.saida, "--", "app/package.json", "app/package-lock.json", "app/.npmrc")
+    if (!changed.ok) throw new Error(changed.erro || "não foi possível comparar as dependências")
 
-  const npmVersion = await runNpm("version")
-  if (!npmVersion.ok) return { ok: false, error: npmVersion.erro || "npm indisponível" }
+    temporary = fs.mkdtempSync(path.join(path.dirname(RAIZ), ".arcadia-update-"))
+    const staged = path.join(temporary, "repo")
+    const cloned = await run(gitBin(), ["clone", "--shared", "--no-checkout", "--", RAIZ, staged])
+    if (!cloned.ok) throw new Error(cloned.erro || "não foi possível preparar a atualização")
+    const checked = await run(gitBin(), ["checkout", "--detach", target.saida], { cwd: staged })
+    if (!checked.ok) throw new Error(checked.erro || "checkout da atualização falhou")
+    const stagedApp = path.join(staged, "app")
+    for (const name of [".env", ".env.local", ".env.production", ".env.production.local"]) {
+      if (fs.existsSync(path.join(APP, name))) fs.copyFileSync(path.join(APP, name), path.join(stagedApp, name))
+    }
 
-  passo("pull")
-  // --ff-only de propósito: se não avançar limpo, é para PARAR. Um merge ou
-  // um reset automático aqui poderia descartar coisa do usuário.
-  const pull = await git("pull", "--ff-only")
-  if (!pull.ok) return { ok: false, error: pull.erro || "git pull falhou" }
+    // A decisão usa os commits efetivamente obtidos, sem confiar no renderer.
+    const replaceDeps = Boolean(changed.saida) || !fs.existsSync(path.join(APP, "node_modules"))
+    if (replaceDeps) {
+      passo("deps")
+      const installed = await runNpm(fs.existsSync(path.join(stagedApp, "package-lock.json")) ? "ci" : "deps", stagedApp)
+      if (!installed.ok) throw new Error(installed.erro || "instalação das dependências falhou")
+    } else {
+      fs.cpSync(path.join(APP, "node_modules"), path.join(stagedApp, "node_modules"), { recursive: true })
+    }
+    passo("build")
+    const built = await runNpm("build", stagedApp)
+    if (!built.ok) throw new Error(built.erro || "build falhou")
+    if (!fs.existsSync(path.join(stagedApp, "dist", "index.html"))) throw new Error("build não gerou dist/index.html")
 
-  if (depsMudaram) {
-    passo("deps")
-    const npm = await runNpm("deps")
-    if (!npm.ok) return { ok: false, error: npm.erro || "npm install falhou" }
+    const current = await estado()
+    if (!current.podeAtualizar || await shaLocal() !== previous) throw new Error("o checkout foi alterado durante a atualização")
+    for (const name of replaceDeps ? ["node_modules", "dist"] : ["dist"]) {
+      const destination = path.join(APP, name)
+      const backup = path.join(temporary, `previous-${name}`)
+      const swap = { destination, backup, hadPrevious: fs.existsSync(destination), activated: false }
+      if (swap.hadPrevious) fs.renameSync(destination, backup)
+      swaps.push(swap)
+      if (fs.existsSync(path.join(stagedApp, name))) {
+        fs.renameSync(path.join(stagedApp, name), destination)
+        swap.activated = true
+      }
+    }
+    const merged = await git("-c", `core.hooksPath=${path.join(temporary, "no-hooks")}`, "merge", "--ff-only", "--no-edit", target.saida)
+    if (!merged.ok) throw new Error(merged.erro || "ativação do checkout falhou")
+    swaps.length = 0
+    passo("pronto")
+    return { ok: true, sha: target.saida.slice(0, 7) }
+  } catch (error) {
+    let recoveryError = ""
+    for (const swap of swaps.reverse()) {
+      try {
+        if (swap.activated) fs.rmSync(swap.destination, { recursive: true, force: true })
+        if (swap.hadPrevious) fs.renameSync(swap.backup, swap.destination)
+      } catch (failure) { recoveryError += ` ${failure.message || failure}` }
+    }
+    if (recoveryError) {
+      const backup = temporary
+      temporary = ""
+      return { ok: false, error: `${error.message || error}. Recuperação pendente em ${backup}.${recoveryError}` }
+    }
+    return { ok: false, error: String(error.message || error) }
+  } finally {
+    if (temporary) { try { fs.rmSync(temporary, { recursive: true, force: true }) } catch {} }
+    aplicando = false
   }
-
-  passo("build")
-  const build = await runNpm("build")
-  // Build quebrado não pode virar reinício: o app continua de pé com o dist/
-  // anterior e quem decide o que fazer é o usuário, vendo o erro.
-  if (!build.ok) return { ok: false, error: build.erro || "build falhou" }
-
-  passo("pronto")
-  return { ok: true, sha: (await shaLocal()).slice(0, 7) }
 }
 
 module.exports = { estado, verificar, aplicar, shaLocal, RAIZ }

@@ -348,10 +348,14 @@ class AuthClient {
       data = text
     }
     if (!res.ok) {
+      let errorData = data
+      if (typeof errorData === "string") {
+        try { errorData = JSON.parse(errorData) } catch {}
+      }
       return {
         data: null,
         error: {
-          message: data?.error || data?.msg || `HTTP ${res.status}`,
+          message: errorData?.error || errorData?.msg || `HTTP ${res.status}`,
           status: Number(res.status) || 0,
           code: data?.code,
         },

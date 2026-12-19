@@ -447,7 +447,7 @@ export function useStoreActions(games: Game[] = [], opts: StoreActionsOpts = {})
         })
         const via = info.fonte ? ` (via ${info.fonte})` : ""
         if (r?.plugin) {
-          setToast(_t("store.requer_plugin", { plugin: String(r.plugin) }))
+          setToast(_t("store.requer_plugin", { plugin: String("plugin" in r ? r.plugin : "") }))
         } else {
           setToast(
             r?.ok
@@ -520,11 +520,11 @@ export function useStoreActions(games: Game[] = [], opts: StoreActionsOpts = {})
         const faltaPlugin = "plugin" in r && r.plugin
         setToast(
           faltaPlugin
-            ? _t("store.requer_plugin", { plugin: String(r.plugin) })
-            : r?.injecao === "sem_manifesto"
-              ? _t("store.adicionado_sem_manifesto", { titulo: jogo.title, motivo: String(r.motivo || "") })
-              : r?.injecao === "falhou"
-                ? _t("store.adicionado_sem_injecao", { titulo: jogo.title, motivo: String(r.motivo || "") })
+            ? _t("store.requer_plugin", { plugin: String("plugin" in r ? r.plugin : "") })
+            : ("injecao" in r ? r.injecao : undefined) === "sem_manifesto"
+              ? _t("store.adicionado_sem_manifesto", { titulo: jogo.title, motivo: String("motivo" in r ? r.motivo || "" : "") })
+              : ("injecao" in r ? r.injecao : undefined) === "falhou"
+                ? _t("store.adicionado_sem_injecao", { titulo: jogo.title, motivo: String("motivo" in r ? r.motivo || "" : "") })
                 : r?.ok
                   ? _t("store.adicionado_biblioteca", { titulo: jogo.title })
                   : r?.error || _t("store.falha_adicionar"),

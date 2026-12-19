@@ -39,7 +39,7 @@ test("contrato de biblioteca normaliza jogos e preserva metadados", () => {
 test("contrato de sync rejeita payloads inválidos e limita itens", () => {
   assert.deepEqual(
     normalizeLibrarySyncItems([
-      { appid: "steam:10", title: "Portal", platform: "linux" },
+      { appid: "steam:10", title: "Portal", platform: "linux", cover: "https://cdn.example.test/portal.jpg", hero: "http://unsafe.test/hero.jpg", icon: "file:///home/user/icon.png" },
       { appid: "custom:rom", title: "ROM local", platform: "emulator" },
       { appid: "steam:11", removed: true, title: "ignorado" },
       { appid: "steam:12", removed: "false", title: "não remover" },
@@ -47,7 +47,7 @@ test("contrato de sync rejeita payloads inválidos e limita itens", () => {
       { appid: "steam:13", title: "sem plataforma", platform: "unknown" },
     ]),
     [
-      { appid: "steam:10", title: "Portal", platform: "linux" },
+      { appid: "steam:10", title: "Portal", platform: "linux", cover: "https://cdn.example.test/portal.jpg" },
       { appid: "custom:rom", title: "ROM local", platform: "emulator" },
       { appid: "steam:11", removed: true },
       { appid: "steam:12", title: "não remover", platform: "windows" },
@@ -103,6 +103,12 @@ test("sessão pública remove access/refresh tokens na fronteira IPC", () => {
     }),
     { session: { user: { id: "user-1" } }, error: null },
   )
+  const bootProfile = { username: "player", avatar_url: null, display_name: "Player", access_token: "never" }
+  assert.deepEqual(safeAccountStatus({ session: null, error: null, profile: bootProfile }), {
+    session: null,
+    profile: { username: "player", avatar_url: null, display_name: "Player" },
+    error: null,
+  })
   assert.deepEqual(
     safeAccountEvent("SIGNED_IN", {
       refresh_token: "refresh-secret",

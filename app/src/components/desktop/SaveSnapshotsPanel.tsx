@@ -18,6 +18,7 @@ export function SaveSnapshotsPanel({ game }: { game: Game }) {
   const [snapshots, setSnapshots] = useState<SaveSnapshot[]>([])
   const [sourceDir, setSourceDir] = useState("")
   const [targetDir, setTargetDir] = useState("")
+  const [backupPath, setBackupPath] = useState("")
   const [label, setLabel] = useState("")
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState("")
@@ -41,6 +42,9 @@ export function SaveSnapshotsPanel({ game }: { game: Game }) {
   }, [game.id])
 
   useEffect(() => {
+    setBackupPath("")
+    setSourceDir("")
+    setTargetDir("")
     let ativo = true
     setLoading(true)
     const request = window.launcherAPI?.savesList?.(game.id)
@@ -128,6 +132,7 @@ export function SaveSnapshotsPanel({ game }: { game: Game }) {
         })
         return
       }
+      setBackupPath(result.backupPath || "")
       setMessage({
         kind: "ok",
         text: result.backupPath
@@ -138,6 +143,15 @@ export function SaveSnapshotsPanel({ game }: { game: Game }) {
       setMessage({ kind: "error", text: t("gamesettings.salvamentos_erro_restaurar") })
     } finally {
       setBusy("")
+    }
+  }
+
+  const abrirBackup = async () => {
+    try {
+      const result = await window.launcherAPI?.savesOpenBackup(game.id)
+      if (!result?.ok) setMessage({ kind: "error", text: result?.error || t("gamesettings.salvamentos_erro_abrir_backup") })
+    } catch {
+      setMessage({ kind: "error", text: t("gamesettings.salvamentos_erro_abrir_backup") })
     }
   }
 
@@ -170,6 +184,11 @@ export function SaveSnapshotsPanel({ game }: { game: Game }) {
 
   return (
     <div className="flex flex-col gap-5">
+      {backupPath && (
+        <button onClick={abrirBackup} title={backupPath} className="self-start rounded-lg border border-white/15 px-3 py-2 text-[12px] text-white/80 hover:bg-white/10">
+          {t("gamesettings.salvamentos_abrir_backup")}
+        </button>
+      )}
       <div>
         <h3 className="mb-1.5 text-[17px] font-semibold text-white">
           {t("gamesettings.salvamentos_titulo")}

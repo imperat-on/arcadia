@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { Modal } from "../../ui/Modal"
 import type { Game } from "../ps5-launcher/types"
 import { fmtGiB } from "../tamanho"
 import { useI18n } from "../../i18n/I18nContext"
@@ -25,74 +26,59 @@ export function InstallDialog({
   const [installPath, setInstallPath] = useState("")
   const [disk, setDisk] = useState<{ free?: number; total?: number }>({})
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
 
   // Pasta padrão: config.default_install_path ou ~/Games/Arcadia.
   useEffect(() => {
     window.launcherAPI?.getConfig().then((c) => {
       const padrao = c?.default_install_path || `${window.launcherPaths?.home || "~"}/Games/Arcadia`
       setInstallPath(padrao)
-    })
+    }).catch(() => setError(t("install.erro")))
   }, [])
 
   // Espaço livre sempre que a pasta muda.
   useEffect(() => {
     if (!installPath) return
+    let active = true
+    setDisk({})
     window.launcherAPI?.diskSpace(installPath).then((r) => {
-      if (r?.ok) setDisk({ free: r.free, total: r.total })
-    })
+      if (active && r?.ok) setDisk({ free: r.free, total: r.total })
+    }).catch(() => {})
+    return () => { active = false }
   }, [installPath])
 
   const escolher = async () => {
-    const r = await window.launcherAPI?.pickFolder()
-    if (r?.ok && r.path) setInstallPath(r.path)
+    try {
+      const r = await window.launcherAPI?.pickFolder()
+      if (r?.ok && r.path) setInstallPath(r.path)
+    } catch { setError(t("install.erro")) }
   }
 
   const instalar = async () => {
+    if (busy || !installPath.trim()) return
     setBusy(true)
-    await window.launcherAPI?.dmInstall({
-      appid: game.id,
-      title: game.title,
-      cover: game.cover,
-      installPath,
-    })
-    setBusy(false)
-    onClose(true)
+    setError("")
+    try {
+      const result = await window.launcherAPI?.dmInstall({
+        appid: game.id,
+        title: game.title,
+        cover: game.cover,
+        installPath: installPath.trim(),
+      })
+      if (!result?.ok) {
+        setError(result?.error || t("install.erro"))
+        return
+      }
+      onClose(true)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t("install.erro"))
+    } finally { setBusy(false) }
   }
 
   const tamanhoGb = game.size ? game.size / 1024 : undefined // size vem em MiB
 
   return (
-    <div data-no-drag
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm"
-      onClick={() => !busy && onClose(false)}
-    >
-      <div data-no-drag
-        className="w-[520px] max-w-[92vw] rounded-2xl border border-white/[0.08] bg-[color:var(--surface-1)] p-6 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Título */}
-        <div className="mb-5 flex items-start justify-between">
-          <h2 className="text-xl font-light tracking-wide text-white">{game.title}</h2>
-          <button
-            onClick={() => !busy && onClose(false)}
-            className="rounded-md p-1 text-white/40 transition-colors hover:bg-white/[0.06] hover:text-white"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-
+    <Modal title={game.title} onClose={() => { if (!busy) onClose(false) }} size="md" closeOnBackdrop={!busy} showClose={!busy}>
         {/* Tamanhos */}
         <div className="mb-5 flex gap-8">
           <div className="flex items-center gap-2.5">
@@ -188,6 +174,8 @@ export function InstallDialog({
           )}
         </p>
 
+        {error && <p role="alert" className="mb-4 text-sm text-red-300">{error}</p>}
+
         {/* Ações */}
         <div className="flex justify-end gap-2.5">
           <button
@@ -199,14 +187,13 @@ export function InstallDialog({
           </button>
           <button
             onClick={instalar}
-            disabled={busy || !installPath}
+            disabled={busy || !installPath.trim()}
             className="rounded-lg px-5 py-2 text-[13px] font-semibold text-black transition-transform hover:scale-[1.03] disabled:opacity-60"
             style={{ background: "var(--accent)" }}
           >
             {busy ? t("install.iniciando") : t("install.instalar")}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   )
 }

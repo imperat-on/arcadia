@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n/I18nContext"
 import { corDeUsername, inicialDe, formatarData } from "../account/avatar"
 import { ProfilePage } from "../ps5-launcher/ProfilePage"
 import type { Game } from "../ps5-launcher/types"
+import { gameFromFriendProfile } from "./friendProfileArt"
 import type { Profile } from "../../global"
 
 type ProfilePublic = Profile & {
@@ -29,7 +30,7 @@ export function FriendProfileView({ amigo, games, onVoltar, onRemovido }: Props)
   const [removendo, setRemovendo] = useState(false)
   const [perfil, setPerfil] = useState<{
     profile: ProfilePublic
-    games: { appid: string; title: string; minutes?: number }[]
+    games: { appid: string; title: string; minutes?: number; cover?: string | null; hero?: string | null; icon?: string | null }[]
     friends?: FriendProfile[]
     stats?: { jogos: number; playtime_hours: number }
   } | null>()
@@ -72,20 +73,10 @@ export function FriendProfileView({ amigo, games, onVoltar, onRemovido }: Props)
   if (perfil) {
     const localByApp = new Map(games.map((g) => [String(g.id).replace(/^steam:/, ""), g]))
     const jogos = perfil.games.map((item) => {
-      // user_library guarda appid com prefixo ("steam:578080") — tira na hora
-      // de casar com o jogo local E de montar a capa da CDN da Steam (senão a
-      // URL vira .../apps/steam:578080/... → 404 → tile sem capa).
-      const appidNum = String(item.appid || "").replace(/^steam:/, "")
-      const local = localByApp.get(appidNum)
-      return {
-        ...(local || {}),
-        id: local?.id || `steam:${appidNum}`,
-        title: item.title || local?.title || item.appid,
-        launcher: local?.launcher || "steam",
-        installed: false,
-        cover: local?.cover || `https://cdn.cloudflare.steamstatic.com/steam/apps/${appidNum}/library_600x900.jpg`,
-        playtime_minutes: Number(item.minutes || 0),
-      } as Game
+      const appid = String(item.appid || "")
+      const lookupId = appid.replace(/^steam:/, "")
+      const local = localByApp.get(lookupId)
+      return gameFromFriendProfile(item, local)
     })
     const p = perfil.profile
     return (

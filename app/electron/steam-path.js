@@ -125,6 +125,7 @@ function findSteamDir() {
 }
 
 function resolverSteamDir() {
+  if (process.env.STEAM_DIR) return path.resolve(process.env.STEAM_DIR)
   if (process.platform === "win32") {
     for (const c of candidatosSteam()) {
       if (pareceRaizDaSteam(c)) return c

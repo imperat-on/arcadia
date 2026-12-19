@@ -1,5 +1,7 @@
 "use client"
 
+import { normalizeSearchText } from "../searchText"
+
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import type { Game } from "../ps5-launcher/types"
@@ -23,12 +25,14 @@ export function LibraryView({
   alwaysTitles,
   actions,
   onRetroOpen,
+  onInstall,
 }: {
   games: Game[]
   tilesColor?: boolean
   alwaysTitles?: boolean
   actions: GameActions
   onRetroOpen?: (game: Game) => void
+  onInstall?: (game: Game) => void
 }) {
   const { t } = useI18n()
   const [busca, setBusca] = useState("")
@@ -100,8 +104,8 @@ export function LibraryView({
     else l = l.filter((g) => !(g.launcher === "retro" || g.retro === true || String(g.id).startsWith("retro:")))
     if (catFiltro !== "todas") l = l.filter((g) => (g.categories || []).includes(catFiltro))
     if (soInstalados) l = l.filter((g) => g.installed !== false && !recemDesinstalados.has(g.id))
-    const q = busca.trim().toLowerCase()
-    if (q) l = l.filter((g) => g.title.toLowerCase().includes(q))
+    const q = normalizeSearchText(busca)
+    if (q) l = l.filter((g) => normalizeSearchText(g.title).includes(q))
     // Favoritos primeiro, depois ordem alfabética.
     return [...l].sort(
       (a, b) =>
@@ -118,7 +122,8 @@ export function LibraryView({
       void actions.launchCommand(["steam", `steam://install/${appid}`])
       return
     }
-    setInstalando(g)
+    if (onInstall) onInstall(g)
+    else setInstalando(g)
   }
 
   const acoesMenu = (g: Game): CtxActions => ({
@@ -230,6 +235,7 @@ export function LibraryView({
           naBiblioteca
           ocupado={false}
         />
+        {instalando && <InstallDialog game={instalando} onClose={() => setInstalando(null)} />}
         {configurando && (
           <GameSettingsDialog
             game={configurando}
@@ -252,6 +258,7 @@ export function LibraryView({
           onImportar={() => window.launcherAPI?.gameImport(pagina)}
           onConfig={() => setConfigurando(pagina)}
         />
+        {instalando && <InstallDialog game={instalando} onClose={() => setInstalando(null)} />}
         {configurando && (
           <GameSettingsDialog
             game={configurando}

@@ -69,6 +69,21 @@ test("push prefere titulo do pending sobre o do library", async () => {
   assert.equal(cyberpunk.title, "Cyberpunk 2077 EDICAO", "pending tem prioridade")
 })
 
+test("push de posse sincroniza a arte verdadeira do pending mesmo sem mudança de título", async () => {
+  const cover = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3768760/abc/library_600x900.jpg?t=1"
+  preparar({
+    owned: ["steam:3768760"],
+    pending: [{ id: "steam:3768760", title: "007 First Light", cover, hero: "https://cdn.example.test/hero.jpg" }],
+    library: [],
+    rows: [],
+  })
+  ultimoPush = null
+  await biblioteca.push()
+  const game = ultimoPush.find((x) => x.appid === "steam:3768760")
+  assert.equal(game.cover, cover)
+  assert.equal(game.hero, "https://cdn.example.test/hero.jpg")
+})
+
 test("push nao usa titulo feio do pending (Steam <appid>) quando library tem titulo real", async () => {
   preparar({
     owned: ["steam:1091500"],

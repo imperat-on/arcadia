@@ -7,6 +7,7 @@ import { useGamepadNav } from "./useGamepadNav"
 import { useI18n } from "../../i18n/I18nContext"
 import { horasCombinadas, useSteamHoras } from "../steamHoras"
 import { useFriends } from "../account/FriendsContext"
+import { steamArtworkCandidates } from "./steamArtwork"
 
 interface ProfilePageProps {
   open: boolean
@@ -86,7 +87,7 @@ export function ProfilePage({
   // Todos os jogos da biblioteca (com capa), mais jogados primeiro — o perfil
   // mostra a biblioteca INTEIRA com as horas em cima de cada capa.
   const todosJogos = games
-    .filter((g) => g.cover && !g.hidden)
+    .filter((g) => !g.hidden && (readOnly || g.cover))
     .sort(
       (a, b) =>
         horasCombinadas(steamHoras, [b.id, b.appid], b.playtime_minutes) -
@@ -334,22 +335,21 @@ function formatarHoras(min?: number): string {
 }
 
 function JogoTile({ game, onClick }: { game: Game; onClick?: () => void }) {
-  const [broken, setBroken] = useState(false)
-  // Horas da capa: Steam manda, Arcadia completa (mesma regra do resto do app).
+  const [sourceIndex, setSourceIndex] = useState(0)
   const horas = formatarHoras(
     horasCombinadas(useSteamHoras(), [game.id, game.appid], game.playtime_minutes),
   )
+  const candidates = Array.from(new Set([
+    game.cover || "",
+    ...steamArtworkCandidates(String(game.appid || game.id || "")),
+  ].filter(Boolean)))
+  useEffect(() => setSourceIndex(0), [game.id, game.cover])
+  const src = candidates[sourceIndex] || ""
   const cls =
     "relative flex items-center justify-center rounded-lg bg-gradient-to-br from-[color:var(--placeholder-cool)] to-[color:var(--placeholder-deep)] text-3xl font-bold text-white/50 ring-1 ring-white/10"
-  if (!game.cover || broken) {
+  if (!src) {
     return (
-      <button
-        className={cls}
-        style={{ aspectRatio: "2/3" }}
-        title={game.title}
-        onClick={onClick}
-        disabled={!onClick}
-      >
+      <button className={cls} style={{ aspectRatio: "2/3" }} title={game.title} onClick={onClick} disabled={!onClick}>
         {game.title[0]?.toUpperCase()}
         <HorasBadge horas={horas} />
       </button>
@@ -364,16 +364,14 @@ function JogoTile({ game, onClick }: { game: Game; onClick?: () => void }) {
       disabled={!onClick}
     >
       <img
-        src={game.cover}
+        src={src}
         alt={game.title}
         className="h-full w-full object-cover"
         loading="lazy"
         decoding="async"
-        onError={() => setBroken(true)}
+        onError={() => setSourceIndex((current) => Math.min(current + 1, candidates.length))}
       />
-      {/* Horas em cima da capa */}
       <HorasBadge horas={horas} />
-      {/* Nome aparece no hover */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent p-2 pt-6 opacity-0 transition-opacity group-hover:opacity-100">
         <span className="block truncate text-[11px] font-semibold text-white">{game.title}</span>
       </div>

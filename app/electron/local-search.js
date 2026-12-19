@@ -17,22 +17,7 @@ const DEFAULT_MAX_ENTRIES = 200_000
 const CATALOG_SOURCE = "catalog"
 const LIBRARY_SOURCE = "library"
 
-/**
- * Normaliza texto para busca humana e determinística.
- *
- * NFD + remoção de marcas faz "ação" casar com "acao". Pontuação vira
- * separador, em vez de ser removida ("Half-Life" também casa com "half life"),
- * e espaços repetidos não alteram o resultado.
- */
-function normalizeSearchText(value) {
-  return String(value == null ? "" : value)
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLocaleLowerCase("en-US")
-    .replace(/[^\p{Letter}\p{Number}]+/gu, " ")
-    .trim()
-    .replace(/\s+/g, " ")
-}
+const { normalizeSearchText } = require("../../contracts/search.mjs")
 
 function text(value) {
   if (typeof value !== "string" && typeof value !== "number") return ""

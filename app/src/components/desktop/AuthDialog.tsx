@@ -123,7 +123,7 @@ export function AuthDialog({ open, onClose, semFechar }: AuthDialogProps) {
       if (modo === "criar" && r.usernameReal) setUsernameReal(r.usernameReal)
       setSenha("")
     } catch (e) {
-      setErro(t("account.erro_geral") + ` (${e?.message || "exceção"})`)
+      setErro(t("account.erro_geral") + ` (${(e instanceof Error ? e.message : String(e)) || "exceção"})`)
     } finally {
       setEnviando(false)
     }
@@ -231,7 +231,7 @@ export function AuthDialog({ open, onClose, semFechar }: AuthDialogProps) {
                 </div>
                 {usernameReal && usernameReal !== session.user?.username && (
                   <div className="mt-2 w-full rounded-xl border border-[color:var(--retro-amber)]/20 bg-[color:var(--retro-amber)]/[0.06] px-4 py-2.5 text-center text-xs text-[color:var(--retro-amber)]">
-                    {t("account.username_ajustado", { pedido: session.user?.username, real: usernameReal })}
+                    {t("account.username_ajustado", { pedido: session.user?.username || "", real: usernameReal })}
                   </div>
                 )}
                 <button

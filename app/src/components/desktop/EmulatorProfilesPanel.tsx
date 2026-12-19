@@ -123,11 +123,12 @@ export function EmulatorProfilesPanel({
       }
       setScanResults(result.roms || [])
       setScanTruncated(Boolean(result.truncated))
-      if (showProfileConfig) {
+      const folderPath = folder.path
+      if (showProfileConfig && folderPath) {
         setRomFolders((current) =>
           current.some((item) => item.path === folder.path)
             ? current
-            : [...current, { path: folder.path, recursive: true }],
+            : [...current, { path: folderPath, recursive: true }],
         )
       }
       if (!result.roms?.length) setError(t("emulador.nenhuma_rom_pasta"))

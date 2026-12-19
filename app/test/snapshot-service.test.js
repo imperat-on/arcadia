@@ -89,3 +89,56 @@ test("snapshot rejeita origem, versão e traversal inválidos", () => {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+for (const corrupt of ["missing", "changed", "missing-inventory"]) {
+  test(`snapshot com dados ${corrupt} preserva os saves ativos`, (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "arcadia-snapshot-integrity-"))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const source = path.join(root, "source")
+    fs.mkdirSync(source)
+    fs.writeFileSync(path.join(source, "save.dat"), "original")
+    const snapshots = path.join(root, "snapshots")
+    const service = createSnapshotService({ snapshotsDir: snapshots })
+    const { snapshot } = service.create({ gameId: "steam:440", sourceDir: source })
+    const stored = path.join(snapshots, service.safePart(snapshot.gameId), snapshot.id)
+    const file = path.join(stored, "data", "save.dat")
+    if (corrupt === "missing") fs.unlinkSync(file)
+    if (corrupt === "changed") fs.writeFileSync(file, "tampered")
+    if (corrupt === "missing-inventory") {
+      delete snapshot.files
+      fs.writeFileSync(path.join(stored, "manifest.json"), JSON.stringify(snapshot))
+    }
+    fs.writeFileSync(path.join(source, "save.dat"), "active")
+    const result = service.restore({ gameId: snapshot.gameId, snapshotId: snapshot.id, targetDir: source })
+    assert.equal(result.ok, false)
+    assert.equal(fs.readFileSync(path.join(source, "save.dat"), "utf8"), "active")
+    assert.deepEqual(fs.readdirSync(root).sort(), ["snapshots", "source"])
+  })
+}
+
+test("snapshot legado continua legível e backup é vinculado ao dono, conta e jogo", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "arcadia-snapshot-legacy-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const source = path.join(root, "source")
+  fs.mkdirSync(source)
+  fs.writeFileSync(path.join(source, "save.dat"), "original")
+  const snapshots = path.join(root, "snapshots")
+  const service = createSnapshotService({ snapshotsDir: snapshots })
+  const { snapshot } = service.create({ gameId: "steam:440", sourceDir: source })
+  snapshot.version = 1
+  delete snapshot.files
+  fs.writeFileSync(path.join(snapshots, service.safePart(snapshot.gameId), snapshot.id, "manifest.json"), JSON.stringify(snapshot))
+  const owner = {}
+  service.authorizeTarget(snapshot.gameId, source, owner, "alice")
+  fs.writeFileSync(path.join(source, "save.dat"), "active")
+  const restored = service.restore({ gameId: snapshot.gameId, snapshotId: snapshot.id, targetDir: source }, { owner, account: "alice" })
+  assert.equal(restored.ok, true)
+  assert.equal(service.backupFor(snapshot.gameId, owner, "alice"), restored.backupPath)
+  assert.equal(service.backupFor(snapshot.gameId, owner, "bob"), "")
+  assert.equal(service.backupFor(snapshot.gameId, {}, "alice"), "")
+  assert.equal(service.backupFor("steam:441", owner, "alice"), "")
+  const legacyData = path.join(snapshots, service.safePart(snapshot.gameId), snapshot.id, "data", "save.dat")
+  fs.unlinkSync(legacyData)
+  assert.equal(service.restore({ gameId: snapshot.gameId, snapshotId: snapshot.id, targetDir: source }, { owner, account: "alice" }).ok, false)
+  assert.equal(fs.readFileSync(path.join(source, "save.dat"), "utf8"), "original")
+})

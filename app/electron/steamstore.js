@@ -1332,7 +1332,7 @@ function steamAppsDirs() {
     } catch {}
     return [...dirs.values()]
   }
-  const bases = [
+  const bases = process.env.STEAM_DIR ? [process.env.STEAM_DIR] : [
     path.join(home, ".steam", "steam"),
     path.join(home, ".local", "share", "Steam"),
     path.join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),

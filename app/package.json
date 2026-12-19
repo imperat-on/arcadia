@@ -82,37 +82,49 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "dist:appimage": "vite build && electron-builder --linux AppImage --x64 --publish never",
-    "dist:nsis": "vite build && electron-builder --win nsis --x64 --publish never",
-    "dist:portable": "vite build && electron-builder --win portable --x64 --publish never",
-    "dist:zip": "vite build && electron-builder --win zip --x64 --publish never",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "dist:appimage": "npm run build && electron-builder --linux AppImage --x64 --publish never",
+    "dist:nsis": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:portable": "npm run build && electron-builder --win portable --x64 --publish never",
+    "dist:zip": "npm run build && electron-builder --win zip --x64 --publish never",
     "test": "node --env-file=test/test.env --test",
+    "test:profile": "node scripts/check-account-profile.cjs",
     "electron": "electron .",
-    "start": "vite build && electron ."
+    "start": "npm run build && electron ."
   },
   "dependencies": {
     "@fontsource/inter": "^5.1.0",
-    "electron-updater": "^6.8.9",
+    "electron-updater": "6.8.11",
     "hls.js": "^1.6.16",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "ws": "8.21.2"
+    "ws": "8.23.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^33.4.11",
-    "electron-builder": "^26.0.12",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "prettier": "^3.9.6",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.9.3",
-    "vite": "^6.0.3"
+    "vite": "6.4.6"
   },
   "allowScripts": {
-    "electron@33.4.11": true,
-    "esbuild@0.25.12": true
+    "esbuild@0.25.12": true,
+    "electron@45.8.2": true
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "overrides": {
+    "semver@7": "7.8.6",
+    "minimatch@>=7": "11.0.18",
+    "tar": "8.1.9",
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.6"
   }
 }

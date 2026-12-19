@@ -51,7 +51,7 @@ export function SyncStatusIndicator() {
       console.error("[sync] sync error:", error)
       setSt((current) =>
         current
-          ? { ...current, lastError: String(error?.message || error || "falha_no_sync") }
+          ? { ...current, lastError: String((error instanceof Error ? error.message : String(error)) || error || "falha_no_sync") }
           : current,
       )
     } finally {
@@ -73,7 +73,7 @@ export function SyncStatusIndicator() {
     } catch (error) {
       setSt((current) =>
         current
-          ? { ...current, lastError: String(error?.message || error || "falha_no_sync") }
+          ? { ...current, lastError: String((error instanceof Error ? error.message : String(error)) || error || "falha_no_sync") }
           : current,
       )
     } finally {

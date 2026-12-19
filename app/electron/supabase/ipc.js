@@ -5,6 +5,7 @@
 const { ipcMain } = require("electron")
 const auth = require("./auth")
 const friends = require("./friends")
+const { enrichFriendProfileArtwork, storeArtworkForTitle } = require("./friend-profile-artwork")
 const sync = require("./sync")
 const biblioteca = require("./biblioteca")
 const sourcesSync = require("./sources")
@@ -158,7 +159,23 @@ function registerAccountIpc(broadcast, onConta) {
   })
   ipcMain.handle("friends:profile", async (_e, userId) => {
     await garantirSessao()
-    return friends.friendProfile(userId)
+    const result = await friends.friendProfile(userId)
+    return enrichFriendProfileArtwork(result, {
+      steamItems: (appids) => require("../steamstore").itensDaLoja(appids),
+      retroGame: async (appid, title) => {
+        const { catalogGet } = require("../catalog")
+        const response = await catalogGet(`/catalog/v1/retro/games/${encodeURIComponent(appid.slice(6, 246))}`)
+        const game = response?.data?.game
+        if (game?.cover || game?.capa) return game
+        // Várias entradas antigas do catálogo retrô têm título e ID, mas não
+        // têm imagem. Procura uma arte de loja apenas se o nome bater por
+        // inteiro ou com subtítulo de edição para evitar associação aproximada.
+        if (!title.trim()) return null
+        const store = await require("../steamstore").search(title)
+        const match = storeArtworkForTitle(title, store?.jogos)
+        return match?.cover ? { ...game, cover: match.cover } : game || null
+      },
+    })
   })
   ipcMain.handle("friends:remove", async (_e, userId) => {
     await garantirSessao()

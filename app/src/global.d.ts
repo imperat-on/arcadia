@@ -543,7 +543,8 @@ export interface DiagnosticsReport {
 }
 
 export interface SaveSnapshot {
-  version: 1
+  version: 1 | 2
+  files?: { path: string; size: number; sha256: string }[]
   id: string
   gameId: string
   created_at: string
@@ -807,7 +808,11 @@ declare global {
     launcherAPI?: {
       getLibrary: () => Promise<Game[]>
       /** Conta online (backend proprio) — fluxo por código enviado por email (OTP). */
-      accountStatus: () => Promise<{ session: AccountSession | null; error?: string | null }>
+      accountStatus: () => Promise<{
+        session: AccountSession | null
+        profile?: import("./components/account/profileCache").PerfilOnline | null
+        error?: string | null
+      }>
       accountProfile: () => Promise<{
         ok: boolean
         profile?: {
@@ -822,12 +827,13 @@ declare global {
         error?: string
       }>
       accountUpdateProfile: (campos: {
-        display_name?: string
-        summary?: string
-        country?: string
-        city?: string
+        display_name?: string | null
+        summary?: string | null
+        country?: string | null
+        city?: string | null
         showcase?: string[]
-        background_url?: string
+        banner_url?: string | null
+        background_url?: string | null
       }) => Promise<{ ok: boolean; error?: string }>
       accountSetBackground: (
         filePath: string,
@@ -877,7 +883,15 @@ declare global {
           background_url?: string | null
           banner_url?: string | null
         }
-        games?: { appid: string; title: string; platform?: string; minutes?: number }[]
+        games?: {
+          appid: string
+          title: string
+          platform?: string
+          minutes?: number
+          cover?: string | null
+          hero?: string | null
+          icon?: string | null
+        }[]
         friends?: FriendProfile[]
         stats?: ProfileStats
       }>
@@ -1135,6 +1149,7 @@ declare global {
         snapshot?: SaveSnapshot
       }>
       savesPickTarget: (gameId: string) => Promise<{ ok: boolean; path?: string }>
+      savesOpenBackup: (gameId: string) => Promise<{ ok: boolean; error?: string }>
       savesRestore: (payload: {
         gameId: string
         snapshotId: string

@@ -194,17 +194,18 @@ export function EditProfile({ open, profile, games, onClose, onChange }: EditPro
           return
         }
         // Estático: se for grande, abre o RECORTE interativo; senão, direto
+        const avatarPath = r.path
         const img = new Image()
         img.onload = async () => {
           if (img.naturalWidth > 256 || img.naturalHeight > 256) {
-            setCropSrc(r.path)
+            setCropSrc(avatarPath)
           } else {
-            await subirAvatar(r.path)
+            await subirAvatar(avatarPath)
           }
         }
         img.onerror = () => {
           // não conseguiu ler dimensões — deixa o main decidir
-          subirAvatar(r.path)
+          subirAvatar(avatarPath)
         }
         img.src = r.path
         return

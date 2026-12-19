@@ -1,5 +1,7 @@
 "use client"
 
+import { normalizeSearchText } from "../searchText"
+
 // Sidebar do modo desktop (estilo Heroic, adaptada ao tema do Arcadia).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { Profile } from "../../global"
@@ -130,7 +132,7 @@ export function Sidebar({
   const nome = logado
     ? contaPerfil?.display_name || contaSession?.user?.username || contaPerfil?.username || profile.name || t("profile.jogador")
     : profile.name || t("profile.jogador")
-  const avatarUrl = logado ? contaPerfil?.avatar_url || profile.avatar : profile.avatar
+  const avatarUrl = logado ? contaPerfil?.avatar_url || "" : profile.avatar
   // Se o avatar falhar (ex.: URL quebrada no servidor), cai na letra em vez
   // do preview de img quebrado.
   const mostraAvatar = avatarUrl && !avatarErro
@@ -143,8 +145,8 @@ export function Sidebar({
 
   const jogos = useMemo(() => {
     const l = games.filter((g) => !g.hidden)
-    const q = buscaJogos.trim().toLowerCase()
-    const f = q ? l.filter((g) => g.title.toLowerCase().includes(q)) : l
+    const q = normalizeSearchText(buscaJogos)
+    const f = q ? l.filter((g) => normalizeSearchText(g.title).includes(q)) : l
     return [...f].sort(
       (a, b) =>
         Number(b.favorite || false) - Number(a.favorite || false) || a.title.localeCompare(b.title),

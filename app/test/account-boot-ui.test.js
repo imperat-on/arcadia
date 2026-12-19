@@ -9,5 +9,5 @@ test("boot da conta tem timeout e não mantém o launcher preto indefinidamente"
   const source = fs.readFileSync(path.join(__dirname, "..", "src", "components", "account", "AccountContext.tsx"), "utf8")
   assert.match(source, /withTimeout\(window\.launcherAPI\?\.accountStatus\(\), 12_000\)/)
   assert.match(source, /withTimeout\(window\.launcherAPI\?\.accountProfile\(\), 10_000\)/)
-  assert.match(source, /setStatus\(r\?\.session \? "logado" : "deslogado"\)/)
+  assert.match(source, /setStatus\(sessao \? "logado" : "deslogado"\)/)
 })

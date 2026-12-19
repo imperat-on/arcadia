@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld("launcherAPI", {
   savesList: (gameId) => ipcRenderer.invoke("saves:list", gameId),
   savesCreate: (payload) => ipcRenderer.invoke("saves:create", payload),
   savesPickTarget: (gameId) => ipcRenderer.invoke("saves:pickTarget", gameId),
+  savesOpenBackup: (gameId) => ipcRenderer.invoke("saves:openBackup", gameId),
   savesRestore: (payload) => ipcRenderer.invoke("saves:restore", payload),
   savesDelete: (payload) => ipcRenderer.invoke("saves:delete", payload),
   storeStatus: () => ipcRenderer.invoke("store:status"),
